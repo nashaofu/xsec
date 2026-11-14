@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="1120" viewBox="0 0 900 1120" role="img" aria-labelledby="title desc">
+ <title id="title">同一用户下的程序与独立服务权限边界</title><desc id="desc">同一 Windows 用户下的应用可能都能访问用户范围 DPAPI。独立服务须验证可区分的调用者身份，并按该身份授权，才能隔离程序。</desc>
+ <defs><marker id="allow" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L12 6L0 12Z" fill="#1da899"/></marker><marker id="deny" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L12 6L0 12Z" fill="#d94c4c"/></marker></defs>
+ <rect width="900" height="1120" rx="28" fill="#f8fafc"/><text x="450" y="62" text-anchor="middle" font-family="Microsoft YaHei, sans-serif" font-size="34" font-weight="700" fill="#142d50">怎样限制同一用户下的其他应用？</text>
+ <g font-family="Microsoft YaHei, sans-serif" text-anchor="middle" fill="#18365e">
+  <rect x="70" y="100" width="760" height="360" rx="24" fill="#eef5ff" stroke="#c6daf3" stroke-width="2"/><text x="450" y="150" font-size="29" font-weight="700">默认情况：同一用户身份</text>
+  <rect x="140" y="190" width="260" height="105" rx="18" fill="#fff" stroke="#bad6f4" stroke-width="2"/><text x="270" y="235" font-size="25" font-weight="700">目标应用</text><text x="270" y="273" font-size="21">可读文件 / 请求 DPAPI</text>
+  <rect x="500" y="190" width="260" height="105" rx="18" fill="#fff" stroke="#bad6f4" stroke-width="2"/><text x="630" y="235" font-size="25" font-weight="700">其他应用</text><text x="630" y="273" font-size="21">可能拥有相同用户权限</text>
+  <path d="M270 305V340H450M630 305V340H450" fill="none" stroke="#2878d0" stroke-width="4"/><rect x="190" y="350" width="520" height="70" rx="16" fill="#dcecff"/><text x="450" y="395" font-size="25" font-weight="700">用户绑定 ≠ 应用绑定</text>
+  <rect x="70" y="495" width="760" height="440" rx="24" fill="#e9f8f5" stroke="#b5e5dc" stroke-width="2"/><text x="450" y="545" font-size="29" font-weight="700">增加边界：服务验证客户端身份</text>
+  <rect x="120" y="590" width="275" height="100" rx="18" fill="#fff" stroke="#b5e5dc" stroke-width="2"/><text x="257" y="633" font-size="23" font-weight="700">有授权的客户端</text><text x="257" y="669" font-size="20">经身份检查后请求</text>
+  <rect x="120" y="735" width="275" height="100" rx="18" fill="#fff" stroke="#d5dce5" stroke-width="2"/><text x="257" y="778" font-size="23" font-weight="700">未授权的程序</text><text x="257" y="814" font-size="20">请求应被拒绝</text>
+  <path d="M400 640H485" stroke="#1da899" stroke-width="4" marker-end="url(#allow)"/><path d="M400 785H485" stroke="#d94c4c" stroke-width="4" stroke-dasharray="9 9" marker-end="url(#deny)"/>
+  <rect x="500" y="620" width="270" height="185" rx="20" fill="#17365d"/><text x="635" y="670" font-size="25" font-weight="700" fill="#fff">独立 Windows 服务</text><text x="635" y="715" font-size="21" fill="#dcecff">独立账户持有密钥</text><text x="635" y="755" font-size="20" fill="#dcecff">验证令牌后执行获准操作</text>
+  <text x="450" y="885" font-size="21" font-weight="700" fill="#684b13">ACL / 密钥权限也要按该身份配置，</text><text x="450" y="916" font-size="21" font-weight="700" fill="#684b13">不能只按“当前用户”放行。</text>
+ </g>
+ <rect x="70" y="970" width="760" height="95" rx="20" fill="#fff5df"/><text x="450" y="1010" text-anchor="middle" font-family="Microsoft YaHei, sans-serif" font-size="22" font-weight="700" fill="#684b13">服务尽量只返回业务所需结果，不把完整密钥交给客户端。</text><text x="450" y="1044" text-anchor="middle" font-family="Microsoft YaHei, sans-serif" font-size="20" fill="#684b13">客户端拿到明文后，仍可能复制或转发。</text>
+</svg>

@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="690" viewBox="0 0 900 690" role="img" aria-labelledby="title desc">
+ <title id="title">密码方式与 Windows 非密码方式对比</title>
+ <desc id="desc">文件内容由随机数据密钥加密；密钥保护的细节见后续流程图。密码由用户记住并用于保护数据密钥；Windows 非密码能力分工不同，包括 DPAPI 用户绑定保护、Hello 用户验证、CNG 密钥管理</desc>
+ <rect width="900" height="690" rx="28" fill="#f8fafc"/>
+ <text x="450" y="58" text-anchor="middle" font-family="Microsoft YaHei, sans-serif" font-size="32" font-weight="700" fill="#142d50">保护数据密钥的两种思路</text>
+ <rect x="145" y="88" width="610" height="86" rx="20" fill="#17365d"/>
+ <text x="450" y="124" text-anchor="middle" font-family="Microsoft YaHei, sans-serif" font-size="24" font-weight="700" fill="#ffffff">共同点：文件内容都由随机数据密钥加密</text>
+ <text x="450" y="153" text-anchor="middle" font-family="Microsoft YaHei, sans-serif" font-size="18" fill="#dcecff">真正的区别：谁来保护这把密钥，读取时怎样解锁</text>
+ <path d="M450 174v26M450 200H235v20M450 200h215v20" fill="none" stroke="#91a6bd" stroke-width="3"/>
+ <rect x="55" y="220" width="360" height="350" rx="22" fill="#eef5ff" stroke="#c6daf3" stroke-width="2"/>
+ <rect x="485" y="220" width="360" height="350" rx="22" fill="#e9f8f5" stroke="#b5e5dc" stroke-width="2"/>
+ <g font-family="Microsoft YaHei, sans-serif" text-anchor="middle" fill="#18365e">
+  <text x="235" y="270" font-size="28" font-weight="700">密码方式</text>
+  <text x="235" y="320" font-size="23">用户记住并输入密码</text>
+  <path d="M235 338v30" stroke="#2878d0" stroke-width="3"/>
+  <rect x="105" y="372" width="260" height="62" rx="14" fill="#ffffff" stroke="#c6daf3"/>
+  <text x="235" y="411" font-size="21">密码保护数据密钥</text>
+  <text x="235" y="474" font-size="18" fill="#49627d">优点：容易理解，也较易迁移</text>
+  <text x="235" y="508" font-size="18" fill="#49627d">注意：弱密码可能被猜测</text>
+  <text x="665" y="270" font-size="28" font-weight="700">Windows 非密码方式</text>
+  <text x="665" y="320" font-size="21">不另设应用密码，借助系统能力</text>
+  <rect x="535" y="346" width="260" height="105" rx="14" fill="#ffffff" stroke="#b5e5dc"/>
+  <text x="665" y="373" font-size="18">DPAPI：绑定 Windows 用户</text>
+  <text x="665" y="400" font-size="18">Hello：验证用户、使用凭据</text>
+  <text x="665" y="427" font-size="16">CNG / TPM：管理密钥、硬件保护</text>
+  <text x="665" y="490" font-size="17" fill="#49627d">这些能力分工不同，也可组合</text>
+  <text x="665" y="520" font-size="17" fill="#49627d">具体权限决定谁能使用密钥</text>
+ </g>
+ <rect x="95" y="600" width="710" height="54" rx="16" fill="#fff5df" stroke="#f1d69c"/>
+ <text x="450" y="634" text-anchor="middle" font-family="Microsoft YaHei, sans-serif" font-size="19" font-weight="700" fill="#654b1e">非密码不等于免授权：还要看哪个用户或程序能使用解密能力</text>
+</svg>

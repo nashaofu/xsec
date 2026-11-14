@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="1240" viewBox="0 0 900 1240" role="img" aria-labelledby="title desc">
+<title id="title">CNG RSA 信封加密流程</title><desc id="desc">KSP 管理 RSA 密钥；应用生成随机 DEK 和 nonce，以 AES-GCM 加密数据，以 RSA-OAEP 包装 DEK。密文和受保护 DEK 可一起保存，读取时还原 DEK 并完成认证解密。</desc>
+<defs><marker id="a" markerWidth="12" markerHeight="12" refX="9" refY="6" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L12 6L0 12Z" fill="#2878d0"/></marker></defs>
+<rect width="900" height="1240" rx="28" fill="#f8fafc"/><g font-family="Microsoft YaHei, sans-serif" text-anchor="middle" fill="#18365e"><text x="450" y="62" font-size="34" font-weight="700">CNG：以 RSA 密钥保护数据密钥</text>
+<rect x="50" y="100" width="800" height="135" rx="22" fill="#eaf3ff" stroke="#bad6f4" stroke-width="2"/><text x="450" y="153" font-size="29" font-weight="700">① 选择 KSP，打开或创建 RSA 密钥</text><text x="450" y="199" font-size="23">软件、智能卡或 TPM；核对密钥属性</text>
+<path d="M450 241V257" stroke="#2878d0" stroke-width="5" marker-end="url(#a)"/>
+<rect x="50" y="272" width="800" height="135" rx="22" fill="#eaf3ff" stroke="#bad6f4" stroke-width="2"/><text x="450" y="325" font-size="29" font-weight="700">② 生成随机 DEK 和 nonce</text><text x="450" y="371" font-size="23">应用用 AES-GCM 加密数据，生成认证标签</text>
+<path d="M450 413V429" stroke="#2878d0" stroke-width="5" marker-end="url(#a)"/>
+<rect x="50" y="444" width="800" height="135" rx="22" fill="#eaf3ff" stroke="#bad6f4" stroke-width="2"/><text x="450" y="497" font-size="29" font-weight="700">③ RSA 公钥包装 DEK</text><text x="450" y="543" font-size="23">NCryptEncrypt：RSA-OAEP / SHA-256</text>
+<path d="M450 585V601" stroke="#2878d0" stroke-width="5" marker-end="url(#a)"/>
+<rect x="50" y="616" width="800" height="135" rx="22" fill="#e9f8f5" stroke="#bad6f4" stroke-width="2"/><text x="450" y="669" font-size="29" font-weight="700">④ 保存同一份加密容器</text><text x="450" y="715" font-size="23">密文、受保护 DEK、nonce、标签和元数据</text>
+<path d="M450 757V773" stroke="#2878d0" stroke-width="5" marker-end="url(#a)"/>
+<rect x="50" y="788" width="800" height="135" rx="22" fill="#eaf3ff" stroke="#bad6f4" stroke-width="2"/><text x="450" y="841" font-size="29" font-weight="700">⑤ 读取时打开原密钥，还原 DEK</text><text x="450" y="887" font-size="23">NCryptDecrypt；权限和策略决定是否允许</text>
+<path d="M450 929V945" stroke="#2878d0" stroke-width="5" marker-end="url(#a)"/>
+<rect x="50" y="960" width="800" height="135" rx="22" fill="#fff5df" stroke="#bad6f4" stroke-width="2"/><text x="450" y="1013" font-size="29" font-weight="700">⑥ 应用完成 AES-GCM 认证和解密</text><text x="450" y="1059" font-size="23">认证失败则拒绝；DEK 和明文进入应用内存</text>
+</g><rect x="50" y="1135" width="800" height="70" rx="18" fill="#fff1ee"/><text x="450" y="1179" text-anchor="middle" font-family="Microsoft YaHei, sans-serif" font-size="23" font-weight="700" fill="#75352e">私钥不可导出，不等于只有某一个应用能使用它。</text></svg>

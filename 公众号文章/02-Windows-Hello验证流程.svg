@@ -1,0 +1,143 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1850" viewBox="0 0 1200 1850" role="img" aria-labelledby="title desc">
+  <title id="title">Windows Hello 应用凭据注册与签名认证时序图</title>
+  <desc id="desc">概览应用凭据注册、服务端挑战、Windows Hello 签名和服务端授权。时间自上而下，实线为调用，虚线为返回。</desc>
+  <defs>
+    <marker id="callArrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="#2878d0"/></marker>
+    <marker id="returnArrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="#1da899"/></marker>
+    <style>
+      text { font-family: "Microsoft YaHei", sans-serif; }
+      .title { font-size: 34px; font-weight: 700; fill: #142d50; }
+      .subtitle { font-size: 17px; fill: #49627d; }
+      .actor { font-size: 19px; font-weight: 700; fill: #18365e; }
+      .frame-title { font-size: 18px; font-weight: 700; fill: #17365d; }
+      .msg { font-size: 17px; fill: #18365e; }
+      .note { font-size: 15px; fill: #49627d; }
+      .call { stroke: #2878d0; stroke-width: 2.5; fill: none; marker-end: url(#callArrow); }
+      .ret { stroke: #1da899; stroke-width: 2; stroke-dasharray: 7 5; fill: none; marker-end: url(#returnArrow); }
+      .life { stroke: #91a6bd; stroke-width: 1.5; stroke-dasharray: 5 6; }
+      .clientBar { fill: #d9eaff; stroke: #6c9bd0; stroke-width: 1.3; }
+      .helloBar { fill: #d9f2ed; stroke: #5ca99d; stroke-width: 1.3; }
+      .serverBar { fill: #d9eaff; stroke: #6c9bd0; stroke-width: 1.3; }
+      .fragment { fill: #ffffff; fill-opacity: .9; stroke: #9eb4c8; stroke-width: 1.5; }
+      .fragmentTab { fill: #eef5ff; stroke: #9eb4c8; stroke-width: 1.5; }
+      .branch { stroke: #9eb4c8; stroke-width: 1.3; stroke-dasharray: 6 5; }
+    </style>
+  </defs>
+
+  <rect width="1200" height="1850" rx="28" fill="#f8fafc"/>
+  <text x="600" y="52" class="title" text-anchor="middle">Windows Hello 应用凭据</text>
+  <text x="600" y="82" class="subtitle" text-anchor="middle">注册与挑战签名认证 · 时间自上而下 · 虚线为返回</text>
+
+  <!-- Backgrounds and fragments sit beneath the lifelines. -->
+  <rect x="35" y="180" width="1130" height="570" rx="22" fill="#eef5ff" stroke="#c6daf3" stroke-width="2"/>
+  <rect x="35" y="775" width="1130" height="1040" rx="22" fill="#e9f8f5" stroke="#b5e5dc" stroke-width="2"/>
+  <rect x="75" y="295" width="1050" height="440" rx="8" class="fragment"/>
+  <rect x="95" y="1060" width="810" height="290" rx="8" class="fragment"/>
+  <rect x="55" y="1450" width="1090" height="280" rx="8" class="fragment"/>
+
+  <rect x="55" y="108" width="190" height="54" rx="14" fill="#eaf3ff" stroke="#b9d3f1"/>
+  <rect x="355" y="108" width="190" height="54" rx="14" fill="#e9f8f5" stroke="#a6dcd4"/>
+  <rect x="655" y="108" width="190" height="54" rx="14" fill="#fff5df" stroke="#ead09d"/>
+  <rect x="955" y="108" width="190" height="54" rx="14" fill="#eaf3ff" stroke="#b9d3f1"/>
+  <text x="150" y="142" class="actor" text-anchor="middle">客户端应用</text>
+  <text x="450" y="142" class="actor" text-anchor="middle">KeyCredential</text>
+  <text x="750" y="142" class="actor" text-anchor="middle">用户</text>
+  <text x="1050" y="142" class="actor" text-anchor="middle">服务端</text>
+  <path d="M150 162 V1710 M450 162 V1710 M750 162 V1710 M1050 162 V1710" class="life"/>
+
+  <!-- Registration -->
+  <path d="M35 180 H405 L425 200 H35 Z" fill="#eaf3ff" stroke="#c6daf3" stroke-width="2"/>
+  <text x="52" y="197" class="frame-title">一、注册应用凭据</text>
+  <text x="300" y="244" class="msg" text-anchor="middle">IsSupportedAsync()</text>
+  <rect x="145" y="250" width="10" height="45" rx="2" class="clientBar"/>
+  <path d="M155 260 H445" class="call"/>
+  <path d="M445 280 H155" class="ret"/>
+  <text x="300" y="274" class="note" text-anchor="middle">支持 / 不支持</text>
+
+  <path d="M75 295 H340 L360 315 H75 Z" class="fragmentTab"/>
+  <text x="91" y="311" class="note" font-weight="700">opt</text>
+  <text x="140" y="311" class="note">[支持且创建成功；否则结束]</text>
+  <rect x="145" y="335" width="10" height="160" rx="2" class="clientBar"/>
+  <path d="M155 355 H445" class="call"/>
+  <text x="300" y="349" class="msg" text-anchor="middle">RequestCreateAsync(name, option)</text>
+  <rect x="445" y="385" width="10" height="90" rx="2" class="helloBar"/>
+  <path d="M455 405 H745" class="call"/>
+  <text x="600" y="399" class="msg" text-anchor="middle">显示 Windows Hello 验证</text>
+  <path d="M745 450 H455" class="ret"/>
+  <text x="600" y="444" class="note" text-anchor="middle">PIN / 生物识别 / 取消</text>
+  <path d="M445 495 H155" class="ret"/>
+  <text x="300" y="489" class="note" text-anchor="middle">创建状态；成功时返回凭据</text>
+  <rect x="145" y="520" width="10" height="95" rx="2" class="clientBar"/>
+  <path d="M155 550 H445" class="call"/>
+  <text x="300" y="544" class="msg" text-anchor="middle">RetrievePublicKey()</text>
+  <path d="M445 595 H155" class="ret"/>
+  <text x="300" y="589" class="note" text-anchor="middle">公钥 / 可选证明</text>
+  <rect x="145" y="620" width="10" height="105" rx="2" class="clientBar"/>
+  <path d="M155 645 H1045" class="call"/>
+  <text x="600" y="639" class="msg" text-anchor="middle">提交用户、凭据标识和公钥（可选证明）</text>
+  <rect x="1045" y="660" width="10" height="45" rx="2" class="serverBar"/>
+  <path d="M1055 672 H1080 V694 H1055" class="call"/>
+  <text x="1025" y="687" class="note" text-anchor="end">校验并登记公钥</text>
+  <path d="M1045 720 H155" class="ret"/>
+  <text x="600" y="714" class="msg" text-anchor="middle">注册结果</text>
+
+  <!-- Challenge signing and server authorization -->
+  <g transform="translate(0 125)">
+  <path d="M35 650 H500 L520 670 H35 Z" fill="#e9f8f5" stroke="#b5e5dc" stroke-width="2"/>
+  <text x="52" y="667" class="frame-title">二、挑战签名认证</text>
+  <rect x="145" y="685" width="10" height="62" rx="2" class="clientBar"/>
+  <path d="M155 705 H1045" class="call"/>
+  <text x="600" y="699" class="msg" text-anchor="middle">请求认证：用户、凭据和目标操作</text>
+  <rect x="1045" y="725" width="10" height="65" rx="2" class="serverBar"/>
+  <path d="M1055 745 H1080 V768 H1055" class="call"/>
+  <text x="1025" y="761" class="note" text-anchor="end">校验凭据并生成一次性挑战</text>
+  <path d="M1045 805 H155" class="ret"/>
+  <text x="600" y="799" class="msg" text-anchor="middle">返回挑战和请求上下文</text>
+
+  <rect x="145" y="825" width="10" height="70" rx="2" class="clientBar"/>
+  <path d="M155 845 H445" class="call"/>
+  <text x="300" y="839" class="msg" text-anchor="middle">OpenAsync(name)</text>
+  <path d="M445 880 H155" class="ret"/>
+  <text x="300" y="874" class="note" text-anchor="middle">成功后继续；否则结束</text>
+
+  <path d="M95 935 H300 L320 955 H95 Z" class="fragmentTab"/>
+  <text x="111" y="951" class="note" font-weight="700">alt</text>
+  <text x="155" y="951" class="note">[签名成功] / [用户取消或验证失败]</text>
+  <rect x="145" y="975" width="10" height="180" rx="2" class="clientBar"/>
+  <path d="M155 1000 H445" class="call"/>
+  <text x="300" y="994" class="msg" text-anchor="middle">RequestSignAsync(挑战 + 请求摘要)</text>
+  <rect x="445" y="1025" width="10" height="135" rx="2" class="helloBar"/>
+  <path d="M455 1050 H745" class="call"/>
+  <text x="600" y="1044" class="msg" text-anchor="middle">请求用户完成 Windows Hello 验证</text>
+  <path d="M745 1095 H455" class="ret"/>
+  <text x="600" y="1089" class="note" text-anchor="middle">验证通过 / 取消 / 失败</text>
+  <path d="M445 1140 H155" class="ret"/>
+  <text x="300" y="1134" class="note" text-anchor="middle">签名 + 状态</text>
+  <path d="M95 1170 H905" class="branch"/>
+  <text x="112" y="1198" class="note">else：客户端结束，不提交认证请求</text>
+
+  <path d="M155 1250 H1045" class="call"/>
+  <text x="600" y="1244" class="msg" text-anchor="middle">提交凭据标识、请求内容和签名</text>
+  <rect x="1045" y="1270" width="10" height="68" rx="2" class="serverBar"/>
+  <path d="M1055 1290 H1080 V1313 H1055" class="call"/>
+  <text x="1025" y="1306" class="note" text-anchor="end">验签并检查挑战和请求上下文</text>
+
+  <path d="M55 1325 H335 L355 1345 H55 Z" class="fragmentTab"/>
+  <text x="71" y="1341" class="note" font-weight="700">alt</text>
+  <text x="117" y="1341" class="note">[验证通过且有权限]</text>
+  <path d="M55 1460 H1145" class="branch"/>
+  <rect x="55" y="1460" width="55" height="26" fill="#eef5ff" stroke="#9eb4c8" stroke-width="1.3"/>
+  <text x="82" y="1479" class="note" text-anchor="middle" font-weight="700">else</text>
+  <text x="125" y="1479" class="note">[验签、挑战或授权检查失败]</text>
+  <path d="M1055 1380 H1080 V1403 H1055" class="call"/>
+  <text x="1025" y="1396" class="note" text-anchor="end">原子消费挑战并执行操作</text>
+  <path d="M1045 1425 H155" class="ret"/>
+  <text x="600" y="1419" class="msg" text-anchor="middle">返回成功结果</text>
+  <path d="M1055 1515 H1080 V1538 H1055" class="call"/>
+  <text x="1025" y="1531" class="note" text-anchor="end">拒绝请求</text>
+  <path d="M1045 1560 H155" class="ret"/>
+  <text x="600" y="1554" class="msg" text-anchor="middle">返回拒绝及原因</text>
+
+  </g>
+  <text x="600" y="1775" class="subtitle" text-anchor="middle">签名绑定请求摘要，但 Windows Hello 不展示业务明细；服务端仍负责授权。</text>
+</svg>

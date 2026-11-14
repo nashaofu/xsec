@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "credential_name": "XSec.DpapiHelloDemo.AuthCredential.v1",
+  "public_key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAsv0npPwIOjC/2ux365+aL+qZxR2MLG4vKUMxi0l3Pa158c3/BX+DIaG6Uc2CRkrUpMUGchtiaHKAQ14XUreXi5E8BzATNov+ExEamtJ7BbhHIC/2Raci5XafJqoc2OfvQ6HFcE+cbJlUEoV0XlOt/SjAHFTv0BrMZ/KLUsZPpl+PZafhTTvwS85zp4F8+crfojYR3IgjwvNQ7gXtc7iXh8gEsBfWJ/0P58DO/65FpWrOmgnms6yoSZoWcvafWsbjVZN+TWSbMwUu4ynySbuFHDFN6VRPENaF5LILoJAaYOu4FcXS0TFw1Pl8aPFtlWP7/vcaTWHLhHy2p0wZ701ajQIDAQAB",
+  "public_key_format": "X509SubjectPublicKeyInfo"
+}

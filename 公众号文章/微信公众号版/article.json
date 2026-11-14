@@ -1,0 +1,24 @@
+{
+  "$schema": "https://raw.githubusercontent.com/nashaofu/wechat-article-skills/master/schemas/article.schema.json",
+  "title": "不靠应用密码，Windows 如何守住加密数据？",
+  "author": "",
+  "digest": "本文梳理 DPAPI、Windows Hello、CNG 与 TPM 在本机数据保护中的分工，并说明文件权限、密钥权限、应用隔离与明文使用的边界。",
+  "content_source_url": "",
+  "markdown": "文章.md",
+  "html": "微信公众号文章.html",
+  "cover": "图片/01-数据密钥与两类保护方式.png",
+  "images": [
+    "图片/01-数据密钥与两类保护方式.png",
+    "图片/04-密码与Windows两种密钥保护链路.png",
+    "图片/05-DPAPI保护数据密钥流程.png",
+    "图片/表格-01.png",
+    "图片/02-Windows-Hello验证流程.png",
+    "图片/表格-02.png",
+    "图片/表格-03.png",
+    "图片/06-CNG管理密钥流程.png",
+    "图片/表格-04.png",
+    "图片/07-TPM硬件密钥流程.png",
+    "图片/03-用户边界与应用隔离.png",
+    "图片/表格-05.png"
+  ]
+}

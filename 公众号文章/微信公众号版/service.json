@@ -1,0 +1,86 @@
+{
+  "$schema": "https://raw.githubusercontent.com/nashaofu/wechat-article-skills/master/schemas/service.schema.json",
+  "images": {
+    "sha256:945c9cbd414603f435789387c85c2cba4ab120e5e4a30d61b394fa3f2ec84b64": {
+      "sha256": "945c9cbd414603f435789387c85c2cba4ab120e5e4a30d61b394fa3f2ec84b64",
+      "path": "图片/01-数据密钥与两类保护方式.png",
+      "status": "uploaded",
+      "url": "http://mmbiz.qpic.cn/mmbiz_png/EII599bgPDlo048TKkk1Tl1OictvtnnV5NDibvicIYQAf195WwC5V9kmCMuicIAATDtB4hMmxXZqIErDJnb5E8bACItLFiaHNJUPCGvtIuiboJdcs/0?from=appmsg"
+    },
+    "sha256:c858fcb2269c022fe6eca012df11f85dac1a4d9ecb1b792c0f282b9cf69349ea": {
+      "sha256": "c858fcb2269c022fe6eca012df11f85dac1a4d9ecb1b792c0f282b9cf69349ea",
+      "path": "图片/04-密码与Windows两种密钥保护链路.png",
+      "status": "uploaded",
+      "url": "http://mmbiz.qpic.cn/mmbiz_png/EII599bgPDk1OeRhiap37072MicwBRH0hOqeD4zRctiaqg1pGtkZmuJico7ulwx5NTnr0H0AIhIPzfqCaGjD5Jic9QKibQ3fgozvpbfv9WcGl5xzs/0?from=appmsg"
+    },
+    "sha256:19c649ad98565fdc327eec6e81956f210b7e2f07633f078662ce97df67025b94": {
+      "sha256": "19c649ad98565fdc327eec6e81956f210b7e2f07633f078662ce97df67025b94",
+      "path": "图片/05-DPAPI保护数据密钥流程.png",
+      "status": "uploaded",
+      "url": "http://mmbiz.qpic.cn/mmbiz_png/EII599bgPDlw0uRBp7uoInYeKtItxxRN4DFOT7hjqicYWnNuEct5XyYpqYQEPpsba9XoSFnCE3Erc6LINicKTia3iaibn2N58iat1LA6kIf8VtHds/0?from=appmsg"
+    },
+    "sha256:0d7ea2f5d1f12bbbd8909a6532f610e9e6caf84fce50ed6b5f8cf6587ab4cd2c": {
+      "sha256": "0d7ea2f5d1f12bbbd8909a6532f610e9e6caf84fce50ed6b5f8cf6587ab4cd2c",
+      "path": "图片/表格-01.png",
+      "status": "uploaded",
+      "url": "http://mmbiz.qpic.cn/sz_mmbiz_png/EII599bgPDmVVzz0f1x3rYkXlUka73xoay5mxicWjE5lge4VicUbHuof9tGAA5xfSWZa64HSvb52sZg9MnhvzKicUFefsZWXMXibZNQNydoA2SM/0?from=appmsg"
+    },
+    "sha256:bb18e35fb57e56db3aaa0f362f6487a1f3ea36957d42688eb688e66c258c73e6": {
+      "sha256": "bb18e35fb57e56db3aaa0f362f6487a1f3ea36957d42688eb688e66c258c73e6",
+      "path": "图片/02-Windows-Hello验证流程.png",
+      "status": "uploaded",
+      "url": "http://mmbiz.qpic.cn/mmbiz_png/EII599bgPDlCqhK9v2Grd6Wpksaibgk2icD9HWENzKZF6I9LqXfb3hD6hzbWyukWWXpds7L0543vibAmEdY7ibZMLibf3PdCicgZDbz4IxxlAfvl8/0?from=appmsg"
+    },
+    "sha256:e57a6525030cfb1f335eaed7b5af67870fe6755df8faeb20e0c3a5c3e5aac4f8": {
+      "sha256": "e57a6525030cfb1f335eaed7b5af67870fe6755df8faeb20e0c3a5c3e5aac4f8",
+      "path": "图片/表格-02.png",
+      "status": "uploaded",
+      "url": "http://mmbiz.qpic.cn/sz_mmbiz_png/EII599bgPDkVyWeMhiag6pOmunzwibXZu0F9wqiaqXbsYFpGicWn2SGSUYOawpO8keAcHcVysXicfNoRaia19woopBWWQWI3NdnlxssXPQYqFA0e8/0?from=appmsg"
+    },
+    "sha256:a667a30253fe7f60c3ecbf48820475e8b33975cafaedc72b3eb384c989e8c8db": {
+      "sha256": "a667a30253fe7f60c3ecbf48820475e8b33975cafaedc72b3eb384c989e8c8db",
+      "path": "图片/表格-03.png",
+      "status": "uploaded",
+      "url": "http://mmbiz.qpic.cn/mmbiz_png/EII599bgPDmIibfcibfwtNm1iaibJTOTFibyjkib0cxKibPASTmF5N9QaAby1jREIHhEeQs2Hn6tibE1NnbufE3scAYyG4ob6X2QEcib0tOibAiaKQQlAk/0?from=appmsg"
+    },
+    "sha256:38c0245eb1be003f131ebb27b914b0a29835ffeb5e98e397a5b54d86bd59915c": {
+      "sha256": "38c0245eb1be003f131ebb27b914b0a29835ffeb5e98e397a5b54d86bd59915c",
+      "path": "图片/06-CNG管理密钥流程.png",
+      "status": "uploaded",
+      "url": "http://mmbiz.qpic.cn/mmbiz_png/EII599bgPDlHIgn2EMREst0p06GtlFG2Oyo6Z0kfxWSowj7YvnutUwn24L8iaqKIkKiakXPmyANdHiaN3a11zcQDEibO0mfcpvlCj3JKqRHmbwY/0?from=appmsg"
+    },
+    "sha256:202230a6c3aa9f4d69a50b2fa957994e0217d0f9eca98c75eff66104b1b59a0f": {
+      "sha256": "202230a6c3aa9f4d69a50b2fa957994e0217d0f9eca98c75eff66104b1b59a0f",
+      "path": "图片/表格-04.png",
+      "status": "uploaded",
+      "url": "http://mmbiz.qpic.cn/sz_mmbiz_png/EII599bgPDmib7bzbQiaaYWmGhgkCycG3O84jfWtc4ecaJVzEckRLwnU475kDqMN9meA16pNbnLj2SgoV7Jvh0jSzaIvZzg105CicBIqRzib3c8/0?from=appmsg"
+    },
+    "sha256:c876d39c53bb794effe6ed276c62f6a9695b263ff5e04621f1b4493417e3e0bc": {
+      "sha256": "c876d39c53bb794effe6ed276c62f6a9695b263ff5e04621f1b4493417e3e0bc",
+      "path": "图片/07-TPM硬件密钥流程.png",
+      "status": "uploaded",
+      "url": "http://mmbiz.qpic.cn/sz_mmbiz_png/EII599bgPDkPxF3EqhBGwhuKD0RUicbTQkHs8TcLU2uEC5mha5MbDMwUY7J1jtvY1NnqXaBOx76ymuSTrmMhTn0ANpiaN8YO1sTnEPz8wVnJk/0?from=appmsg"
+    },
+    "sha256:215e997b28caaf8354d86dcf1306a6430ec946d8018f8405d3a858dd6ac62891": {
+      "sha256": "215e997b28caaf8354d86dcf1306a6430ec946d8018f8405d3a858dd6ac62891",
+      "path": "图片/03-用户边界与应用隔离.png",
+      "status": "uploaded",
+      "url": "http://mmbiz.qpic.cn/sz_mmbiz_png/EII599bgPDmtvZ9AKjTgyIhgCAlMR5UpgMF4Kq5mAyk3lpFTzNdJ0qcMVONPfBhOm5ZHMkd1lBFobuDc92Wj9sNdQX6wEaWENZGeoGUwCaI/0?from=appmsg"
+    },
+    "sha256:d549a6dc648586147234c20151fa6bf5c46cae02b2dab06e045473feca21b871": {
+      "sha256": "d549a6dc648586147234c20151fa6bf5c46cae02b2dab06e045473feca21b871",
+      "path": "图片/表格-05.png",
+      "status": "uploaded",
+      "url": "http://mmbiz.qpic.cn/sz_mmbiz_png/EII599bgPDk1uoJM3xRxicAdicX8odL9Zor8LHiad5DoOuNqERCicPRicNASNZxEBpQbXD7sDrpdW3PhVlCcpuvnMZtibQuukzTE9EG8S0jt0diaib4/0?from=appmsg"
+    }
+  },
+  "account_hash": "b21d439d8e1656a00b21debc0c6098126b85874f57670d887d63666e356eec27",
+  "cover": {
+    "sha256": "945c9cbd414603f435789387c85c2cba4ab120e5e4a30d61b394fa3f2ec84b64",
+    "path": "图片/01-数据密钥与两类保护方式.png",
+    "status": "uploaded",
+    "media_id": "2GlPIHMVmzqBVOlzsDbIPZB_A-ckWSU6C3LdBWGwWKwIRgOXxUg8Rem1A0jXrNA-"
+  },
+  "draft_status": "saved",
+  "draft_media_id": "2GlPIHMVmzqBVOlzsDbIPXREjVx3RZ1owxVkbdlvIw8BizM-0lMYHN6KEiauJ54v"
+}
