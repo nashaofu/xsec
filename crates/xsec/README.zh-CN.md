@@ -52,31 +52,22 @@ let protector = XSecSystemProtector::new("my-app")?;
 xsec.unlock(&protector).await?;
 ```
 
-Linux 只能使用原先的进程内保护器。建议每次注册都新建一个实例。
-仅凭 identity 新建的实例无法用 `delete()` 删除已有平台密钥。
-
-注册支持撤销的保护器时，使用 `create_with_revoker` 或 `add_key_protector_with_revoker`。
-如果返回 `XSecError::EnrollmentRollback { revocation, .. }`，说明写入未生效，可以调用
-`revocation.revoke().await` 回收新资源。遇到 `EnrollmentCommitUncertain` 时，应先重新加载
-存储确认结果再重试。变更期间应独占存储，自定义 `XSecStorage` 也需满足这一条件。
-
-解锁后，传入待移除记录对应的撤销器。系统保护器需要使用注册时的 identity。
+Linux 只能使用原先的进程内保护器。
+只有 macOS 和 Windows 系统保护器提供固有方法 `delete()`。请保留注册时的实例用于清理。
+新实例在解锁或移除记录后不会绑定到原密钥。
 
 ```rust
-let revocation = xsec.remove_key_protector(&protector).await?;
-revocation.revoke().await?;
+xsec.remove_key_protector(&protector).await?;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+protector.delete().await?;
 ```
 
-`remove_key_protector` 提交元数据变更后返回撤销句柄。撤销失败时，保留句柄即可重试，
-即使原 `XSec` 实例已释放。丢弃句柄不会撤销资源，库也不会持久化重试状态。
-自定义保护器可以通过实现 `XSecRevoker` 提供同样的能力。
+删除失败时可用同一个保护器重试。删除密钥会影响引用它的所有备份。
+注册失败时由调用方管理本次新建的资源。确认写入未生效后才能删除新密钥。
+遇到 `EnrollmentCommitUncertain` 时先重新加载存储确认结果。变更期间应独占存储。
 
-`destroy_metadata()` 删除元数据并清除内存中的 DEK。若还需要撤销外部资源，调用
-`destroy_with_revokers(&[&protector])` 并执行返回的句柄。未提供对应撤销器的资源会保留。
-已初始化的存储必须先解锁，再执行这两种操作。
-
-macOS v1 仍可解锁。旧密钥可能被多个存储共享，因此移除旧版保护器会返回
-`ProtectorChangeRequiresKeyRotation`，销毁存储会保留共享密钥。迁移时请先在新存储中
+需要先删除存储时，先调用 `xsec.destroy().await?`，再用注册时的实例删除密钥。
+macOS v1 的共享密钥会保留。迁移时请先在新存储中
 重新加密数据，再停用旧存储。旧客户端无法通过 v2 系统保护器解锁。业务密文和密码格式保持不变。
 
 ## 快速开始
@@ -119,7 +110,7 @@ new → load → uninitialized → create → unlocked ↔ locked
 ```
 
 新 storage 使用 `create`，已有 metadata 使用 `unlock`。只有 unlocked 状态可以
-加解密。`lock` 会清理内存中的 DEK。`destroy_metadata` 删除当前元数据，备份或快照仍可能保留它。
+加解密。`lock` 会清理内存中的 DEK。`destroy` 删除当前元数据，备份或快照仍可能保留它。
 
 `XSecStorage` 只保存 XSec metadata，业务密文由调用方负责保存。`XSecProtector`
 负责包装和解包 DEK；自定义 protector 属于受信任代码，不得记录或长期保存明文密钥。
@@ -131,11 +122,10 @@ new → load → uninitialized → create → unlocked ↔ locked
 
 - 密码强度决定 metadata 被窃取后的离线猜测难度。
 - `create` 生成 DEK，使用首个保护器包装并保存 metadata，成功后实例处于解锁状态。
-- `destroy_metadata` 删除当前存储中的元数据，但不保证磁盘、备份或快照已物理擦除。
-- v1 不提供完整存储快照的防回滚、数据密钥轮换或多端同步。为避免制造虚假的
-  撤销语义，普通 protector 的替换和移除会返回
-  `ProtectorChangeRequiresKeyRotation`；Windows 和 macOS v2 的 system protector 可通过销毁
-  持久平台密钥安全移除。Linux 的 session-only protector 不支持这种跨快照撤销。
+- `destroy` 删除当前存储中的元数据，但不保证磁盘、备份或快照已物理擦除。
+- v1 不提供完整存储快照的防回滚、数据密钥轮换或多端同步。
+- 移除保护器只更新当前元数据，旧备份仍可使用原保护器解锁。替换保护器仍会返回
+  `ProtectorChangeRequiresKeyRotation`。
 - 第三方 `XSecProtector` 能接触明文 DEK，必须视为受信任代码。
 - 丢失 storage metadata 会导致受保护数据无法恢复，除非存在有效备份。
 

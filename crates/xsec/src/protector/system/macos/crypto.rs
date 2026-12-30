@@ -121,6 +121,7 @@ impl<'a> MacosEnvelope<'a> {
         })
     }
 
+    #[cfg(test)]
     pub(super) fn identity(&self) -> &Identity {
         self.identity
     }
@@ -329,9 +330,6 @@ mod tests {
         header.extend(body);
         let envelope = MacosEnvelope::parse(&header, &identity).unwrap();
         assert!(envelope.resource_id().is_none());
-        use crate::{XSecRevoker, XSecSystemProtector};
-        let protector = XSecSystemProtector::new("test-account").unwrap();
-        assert!(protector.prepare_revocation(&header).unwrap().is_none());
         assert!(envelope.open(&secret).unwrap().expose_secret() == key.expose_secret());
     }
 

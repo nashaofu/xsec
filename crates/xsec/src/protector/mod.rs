@@ -1,4 +1,4 @@
-use std::{fmt, future::Future, pin::Pin};
+use std::future::Future;
 
 use secrecy::SecretBox;
 use thiserror::Error;
@@ -46,45 +46,6 @@ pub trait XSecProtector: Send + Sync {
         &'a self,
         payload: &'a [u8],
     ) -> impl Future<Output = XSecProtectorResult<SecretBox<[u8; 32]>>> + Send + 'a;
-}
-
-/// Optional support for revoking the resource used by a particular enrollment.
-pub trait XSecRevoker: Send + Sync {
-    fn protector_kind(&self) -> &'static str;
-
-    /// Resolve a resource from a freshly wrapped or authenticated payload.
-    /// This must only prepare the operation. Return `None` for records whose
-    /// resources cannot be independently revoked, such as shared keys.
-    fn prepare_revocation(&self, payload: &[u8]) -> XSecProtectorResult<Option<XSecRevocation>>;
-}
-
-type RevocationFuture = Pin<Box<dyn Future<Output = XSecProtectorResult<()>> + Send>>;
-
-/// An owned, retryable operation that revokes one enrolled resource.
-/// Dropping this value does not revoke the resource.
-#[must_use = "the caller is responsible for revoking the resource"]
-pub struct XSecRevocation(Box<dyn Fn() -> RevocationFuture + Send + Sync>);
-
-impl XSecRevocation {
-    /// The operation must be safe to retry after an error or cancellation and
-    /// succeed if its resource was already revoked.
-    pub fn new<F, Fut>(revoke: F) -> Self
-    where
-        F: Fn() -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = XSecProtectorResult<()>> + Send + 'static,
-    {
-        Self(Box::new(move || Box::pin(revoke())))
-    }
-
-    pub async fn revoke(&self) -> XSecProtectorResult<()> {
-        (self.0)().await
-    }
-}
-
-impl fmt::Debug for XSecRevocation {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("XSecRevocation").finish_non_exhaustive()
-    }
 }
 
 #[cfg(feature = "password-protector")]

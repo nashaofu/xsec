@@ -43,11 +43,6 @@ impl XSecSystemProtector {
         Ok(())
     }
 
-    pub async fn delete(&self) -> XSecProtectorResult<()> {
-        self.key()?.take();
-        Ok(())
-    }
-
     fn key(&self) -> XSecProtectorResult<MutexGuard<'_, Option<StoredKey>>> {
         self.key.lock().map_err(|_| XSecProtectorError::Internal)
     }
@@ -83,7 +78,11 @@ impl XSecProtector for XSecSystemProtector {
         let mut bytes = *key.expose_secret();
         let secure_key =
             SecureArray::from_slice_mut(&mut bytes).map_err(map_secure_memory_error)?;
-        self.key()?.replace(StoredKey {
+        let mut slot = self.key()?;
+        if slot.is_some() {
+            return Err(XSecProtectorError::Incompatible);
+        }
+        slot.replace(StoredKey {
             id: key_id,
             key: secure_key,
         });

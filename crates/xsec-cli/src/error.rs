@@ -51,6 +51,7 @@ pub(crate) enum CliError {
     UnexpectedPasswordInput,
     #[error("`--identity` is required to unlock with or remove the system protector")]
     SystemIdentityRequired,
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     #[error("the protector record was removed but its resource could not be revoked")]
     RevocationAfterRemoval(#[source] XSecProtectorError),
     #[error("`--identity` can only be used to unlock with the system protector")]

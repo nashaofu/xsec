@@ -1,6 +1,6 @@
 mod crypto;
 
-use std::{ffi::c_void, ptr, sync::Mutex, thread};
+use std::{ffi::c_void, ptr, sync::OnceLock, thread};
 
 use core_foundation::{
     base::{CFTypeRef, TCFType, ToVoid},
@@ -75,15 +75,6 @@ unsafe extern "C" {
     static kSecMatchLimitOne: CFStringRef;
 }
 
-// Only a single, known enrollment may be deleted through the handle.
-// XSec always reconstructs its cleanup handle from verified metadata.
-#[derive(Clone, Copy)]
-enum Binding {
-    Unbound,
-    Owned(ResourceId),
-    Multiple,
-}
-
 fn key_tag(identity: &Identity, resource: Option<&ResourceId>) -> Vec<u8> {
     match resource {
         Some(id) => format!("{KEY_PREFIX}macos-v2-{}", hex(id)),
@@ -110,28 +101,18 @@ impl Drop for PendingKey {
 
 pub struct XSecSystemProtector {
     identity: Identity,
-    binding: Mutex<Binding>,
+    enrolled_id: OnceLock<ResourceId>,
 }
 
 impl XSecSystemProtector {
     pub fn new(identity: impl Into<String>) -> XSecProtectorResult<Self> {
         Ok(Self {
             identity: hash_identity(&identity.into())?,
-            binding: Mutex::new(Binding::Unbound),
+            enrolled_id: OnceLock::new(),
         })
     }
 
-    pub(super) fn revocation_target(&self, payload: &[u8]) -> XSecProtectorResult<Option<Self>> {
-        let envelope = MacosEnvelope::parse(payload, &self.identity)?;
-        // Legacy keys can belong to multiple stores sharing an identity.
-        Ok(envelope.resource_id().map(|id| Self {
-            identity: *envelope.identity(),
-            binding: Mutex::new(Binding::Owned(*id)),
-        }))
-    }
-
     pub async fn check_availability(&self) -> XSecProtectorResult<()> {
-        let _ = self;
         run_blocking(|| {
             let context = authentication_context();
             unsafe {
@@ -154,19 +135,13 @@ impl XSecSystemProtector {
         .await
     }
 
-    /// Delete the single resource enrolled by this instance. A fresh instance
-    /// owns nothing. For multiple enrollments use the authenticated XSec APIs.
+    /// Delete the key enrolled by this instance.
     pub async fn delete(&self) -> XSecProtectorResult<()> {
-        let binding = *self
-            .binding
-            .lock()
-            .map_err(|_| XSecProtectorError::Internal)?;
-        let id = match binding {
-            Binding::Owned(id) => id,
-            Binding::Unbound => return Ok(()),
-            Binding::Multiple => return Err(XSecProtectorError::Unsupported),
-        };
-        let tag = key_tag(&self.identity, Some(&id));
+        let id = self
+            .enrolled_id
+            .get()
+            .ok_or(XSecProtectorError::KeyNotFound)?;
+        let tag = key_tag(&self.identity, Some(id));
         #[cfg(test)]
         if let Some(result) = tests::record_deletion(&tag) {
             return result;
@@ -185,6 +160,9 @@ impl XSecProtector for XSecSystemProtector {
         key: &'a SecretBox<[u8; KEY_SIZE]>,
     ) -> XSecProtectorResult<Vec<u8>> {
         let identity = self.identity;
+        if self.enrolled_id.get().is_some() {
+            return Err(XSecProtectorError::Incompatible);
+        }
         let id = new_resource_id()?;
         let tag = key_tag(&identity, Some(&id));
         let key = SecretBox::new(Box::new(*key.expose_secret()));
@@ -218,14 +196,9 @@ impl XSecProtector for XSecSystemProtector {
             Ok((payload, pending))
         })
         .await?;
-        let mut binding = self
-            .binding
-            .lock()
-            .map_err(|_| XSecProtectorError::Internal)?;
-        *binding = match *binding {
-            Binding::Unbound => Binding::Owned(id),
-            _ => Binding::Multiple,
-        };
+        self.enrolled_id
+            .set(id)
+            .map_err(|_| XSecProtectorError::Incompatible)?;
         pending.0 = None;
         Ok(payload)
     }
@@ -235,6 +208,10 @@ impl XSecProtector for XSecSystemProtector {
         payload: &'a [u8],
     ) -> XSecProtectorResult<SecretBox<[u8; KEY_SIZE]>> {
         let envelope = MacosEnvelope::parse(payload, &self.identity)?;
+        #[cfg(test)]
+        if tests::using_fixture_key() {
+            return envelope.open(&zeroize::Zeroizing::new([1; 32]));
+        }
         let key_tag = key_tag(&self.identity, envelope.resource_id());
         let recipient_key_hash = *envelope.recipient_key_hash();
         let ephemeral_public_key = *envelope.ephemeral_public_key();

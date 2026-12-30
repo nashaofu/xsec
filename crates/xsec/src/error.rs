@@ -1,9 +1,6 @@
 use thiserror::Error;
 
-use crate::{
-    protector::{XSecProtectorError, XSecRevocation},
-    storage::XSecStorageError,
-};
+use crate::{protector::XSecProtectorError, storage::XSecStorageError};
 
 #[derive(Debug, Error)]
 #[non_exhaustive]
@@ -40,14 +37,6 @@ pub enum XSecError {
     LastProtector,
     #[error("changing this key protector requires data-key rotation and ciphertext migration")]
     ProtectorChangeRequiresKeyRotation,
-    #[error("the revoker does not match the protector being enrolled")]
-    RevokerMismatch,
-    #[error("enrollment was not saved and the new resource needs revocation")]
-    EnrollmentRollback {
-        #[source]
-        source: Box<XSecError>,
-        revocation: XSecRevocation,
-    },
     #[error("enrollment may have been saved; reload storage before retrying")]
     EnrollmentCommitUncertain(#[source] XSecStorageError),
     #[error(transparent)]

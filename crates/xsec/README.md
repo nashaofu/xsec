@@ -55,39 +55,25 @@ xsec.unlock(&protector).await?;
 ```
 
 Linux requires the original live protector.
-Use a new handle for each enrollment. Calling `delete()` on a newly constructed
-handle cannot delete a previously stored key by identity.
-
-Use `create_with_revoker` or `add_key_protector_with_revoker` to enroll a
-protector that supports revocation. If enrollment fails with
-`XSecError::EnrollmentRollback { revocation, .. }`, the write did not take
-effect and the caller can invoke `revocation.revoke().await`. On
-`EnrollmentCommitUncertain`, reload storage to determine its state before
-retrying. Keep exclusive access to the storage during changes, including
-when implementing a custom `XSecStorage`.
-
-After unlocking, supply the revoker for the enrollment you want to remove.
-Use the original enrollment identity for a system protector.
+Only the macOS and Windows system protectors provide `delete()` as an inherent
+method. Keep the original enrollment instance for cleanup. Unlocking or
+removing a record with a new instance does not bind it to the enrolled key.
 
 ```rust
-let revocation = xsec.remove_key_protector(&protector).await?;
-revocation.revoke().await?;
+xsec.remove_key_protector(&protector).await?;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+protector.delete().await?;
 ```
 
-`remove_key_protector` commits metadata removal before returning the
-revocation handle. Retain the handle to retry a failed `revoke()`, even after
-dropping `XSec`. There is no automatic revocation on drop or durable retry
-state. Custom protectors can implement `XSecRevoker` to supply the same capability.
+Keep the instance to retry failed deletion. Deletion affects all copies using
+that key. If registration fails, the caller manages any newly created
+resource. Only delete it after confirming that the write did not take effect.
+On `EnrollmentCommitUncertain`, reload storage before deciding how to proceed.
+Use exclusive storage access during changes.
 
-Use `destroy_metadata()` to delete metadata and clear the in-memory DEK.
-To also revoke externally managed resources, pass their revokers to
-`destroy_with_revokers(&[&protector])`, then execute the returned handles.
-Resources without a supplied revoker remain in place. Initialized storage
-must be unlocked before either operation.
-
-macOS v1 envelopes still unlock. Their keys can be shared, so removing the
-protector returns `ProtectorChangeRequiresKeyRotation`. Metadata destruction
-leaves the shared key in place. To migrate, create fresh storage and re-encrypt the data
+To delete storage first, call `xsec.destroy().await?` before deleting the key
+with the original enrollment instance. Shared macOS v1 keys remain in place.
+To migrate, create fresh storage and re-encrypt the data
 before retiring the old storage. Older clients cannot unlock v2 system records.
 The data ciphertext and password formats are unchanged.
 
@@ -132,7 +118,7 @@ new → load → uninitialized → create → unlocked ↔ locked
 
 Use `create` only for new storage and `unlock` for existing metadata. Encryption
 and decryption require the unlocked state. `lock` clears the in-memory DEK;
-`destroy_metadata` removes the current metadata. Backups or snapshots may retain it.
+`destroy` removes the current metadata. Backups or snapshots may retain it.
 
 `XSecStorage` stores XSec metadata only. Callers remain responsible for storing
 business ciphertext. `XSecProtector` implementations wrap and unwrap the DEK;
@@ -145,8 +131,9 @@ encryption operation generates a fresh nonce.
 ## Security boundaries
 
 - Password strength determines resistance to offline guessing of stolen metadata.
-- `destroy_metadata` removes current metadata. It does not guarantee physical erasure from disks, backups, or snapshots.
+- `destroy` removes current metadata. It does not guarantee physical erasure from disks, backups, or snapshots.
 - Version 1 does not provide rollback protection, DEK rotation, or multi-device synchronization.
+- Removing a protector updates the current metadata only. Existing backups may still unlock with that protector.
 - A third-party `XSecProtector` can access the plaintext DEK and must be trusted.
 - Losing the storage metadata makes protected data unrecoverable unless a valid backup exists.
 

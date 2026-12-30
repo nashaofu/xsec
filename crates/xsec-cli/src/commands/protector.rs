@@ -43,12 +43,7 @@ async fn add_system(args: AddSystemProtectorArgs) -> CliResult<()> {
 
         let protector = XSecSystemProtector::new(args.identity)?;
         protector.check_availability().await?;
-        if let Err(error) = xsec.add_key_protector_with_revoker(&protector).await {
-            if let XSecError::EnrollmentRollback { revocation, .. } = &error {
-                revocation.revoke().await?;
-            }
-            return Err(error.into());
-        }
+        xsec.add_key_protector(&protector).await?;
         println!(
             "Added system protector to XSec storage at {}",
             args.storage.display()
@@ -106,9 +101,10 @@ async fn remove(args: RemoveProtectorArgs) -> CliResult<()> {
     )
     .await?;
     let protector = XSecSystemProtector::new(identity)?;
-    let revocation = xsec.remove_key_protector(&protector).await?;
-    revocation
-        .revoke()
+    xsec.remove_key_protector(&protector).await?;
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    protector
+        .delete()
         .await
         .map_err(CliError::RevocationAfterRemoval)?;
     println!(

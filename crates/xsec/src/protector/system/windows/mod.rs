@@ -4,6 +4,7 @@ use self::crypto::{Challenge, Identity, ResourceId, SystemEnvelope, WindowsHello
 use super::{KIND, hash_identity};
 use crate::{XSecProtector, XSecProtectorError, XSecProtectorResult};
 use secrecy::SecretBox;
+use std::sync::atomic::{AtomicBool, Ordering};
 use windows::{
     Security::{
         Credentials::{
@@ -22,6 +23,7 @@ pub struct XSecSystemProtector {
     identity: [u8; 32],
     resource_id: ResourceId,
     credential_name: String,
+    enrolled: AtomicBool,
 }
 
 impl XSecSystemProtector {
@@ -32,15 +34,9 @@ impl XSecSystemProtector {
         Ok(Self::from_parts(identity, resource_id))
     }
 
-    pub(super) fn revocation_target(&self, payload: &[u8]) -> XSecProtectorResult<Option<Self>> {
-        let envelope = SystemEnvelope::parse(payload, &self.identity)?;
-        let identity = *envelope.identity();
-        let resource_id = *envelope.resource_id();
-        Ok(Some(Self::from_parts(identity, resource_id)))
-    }
-
     fn from_parts(identity: Identity, resource_id: ResourceId) -> Self {
         Self {
+            enrolled: AtomicBool::new(false),
             credential_name: format!("{CREDENTIAL_PREFIX}{}", hex(&resource_id)),
             identity,
             resource_id,
@@ -55,7 +51,16 @@ impl XSecSystemProtector {
         }
     }
 
+    /// Delete the key enrolled by this instance.
     pub async fn delete(&self) -> XSecProtectorResult<()> {
+        if !self.enrolled.load(Ordering::Acquire) {
+            return Err(XSecProtectorError::KeyNotFound);
+        }
+        self.delete_credential().await
+    }
+
+    // Registration can fail after credential creation but before enrollment.
+    async fn delete_credential(&self) -> XSecProtectorResult<()> {
         let name = HSTRING::from(&self.credential_name);
         match KeyCredentialManager::DeleteAsync(&name)
             .map_err(map_error)?
@@ -142,10 +147,22 @@ impl XSecProtector for XSecSystemProtector {
     }
 
     async fn wrap_key<'a>(&'a self, key: &'a SecretBox<[u8; 32]>) -> XSecProtectorResult<Vec<u8>> {
-        let credential = self.create_credential().await?;
+        if self.enrolled.load(Ordering::Acquire) {
+            return Err(XSecProtectorError::Incompatible);
+        }
         let challenge = Challenge::random()?;
-        let prf = Self::sign(&credential, challenge.as_bytes()).await?;
-        crypto::seal_key(key, &self.identity, &self.resource_id, &challenge, &prf)
+        let credential = self.create_credential().await?;
+        let result = async {
+            let prf = Self::sign(&credential, challenge.as_bytes()).await?;
+            crypto::seal_key(key, &self.identity, &self.resource_id, &challenge, &prf)
+        }
+        .await;
+        if result.is_ok() {
+            self.enrolled.store(true, Ordering::Release);
+        } else {
+            self.delete_credential().await?;
+        }
+        result
     }
 
     async fn unwrap_key<'a>(
@@ -222,7 +239,6 @@ mod tests {
     #[ignore = "requires an interactive Windows Hello configuration"]
     async fn windows_hello_signature_is_stable_for_persistent_challenge() {
         let protector = XSecSystemProtector::new("xsec-manual-signature-stability-test").unwrap();
-        protector.delete().await.unwrap();
         let credential = protector.create_credential().await.unwrap();
         let challenge = [11u8; 16];
         let first = XSecSystemProtector::sign(&credential, &challenge)
@@ -232,7 +248,7 @@ mod tests {
             .await
             .unwrap();
         let stable = first == second;
-        protector.delete().await.unwrap();
+        protector.delete_credential().await.unwrap();
         assert!(stable, "Windows Hello signatures were not deterministic");
     }
 
@@ -242,7 +258,6 @@ mod tests {
     #[ignore = "requires an interactive Windows Hello configuration"]
     async fn windows_hello_wrap_and_unwrap_round_trip() {
         let protector = XSecSystemProtector::new("xsec-manual-round-trip-test").unwrap();
-        protector.delete().await.unwrap();
 
         let expected = SecretBox::new(Box::new([0x5a; 32]));
         let payload = protector.wrap_key(&expected).await.unwrap();
@@ -259,7 +274,6 @@ mod tests {
     #[ignore = "requires an interactive Windows Hello configuration"]
     async fn windows_hello_credential_reset_invalidates_payload() {
         let protector = XSecSystemProtector::new("xsec-manual-reset-test").unwrap();
-        protector.delete().await.unwrap();
 
         let key = SecretBox::new(Box::new([0xa5; 32]));
         let payload = protector.wrap_key(&key).await.unwrap();
@@ -277,7 +291,6 @@ mod tests {
     #[ignore = "requires an interactive Windows Hello configuration"]
     async fn windows_hello_direct_bypass_cannot_unwrap_payload() {
         let protector = XSecSystemProtector::new("xsec-manual-bypass-test").unwrap();
-        protector.delete().await.unwrap();
 
         let key = SecretBox::new(Box::new([0x3c; 32]));
         let payload = protector.wrap_key(&key).await.unwrap();

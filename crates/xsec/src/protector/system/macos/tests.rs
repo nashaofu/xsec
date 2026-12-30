@@ -1,9 +1,11 @@
 use super::*;
 use crate::{
-    XSec, XSecError, XSecRevocation, XSecRevoker, XSecStorage, XSecStorageError, XSecStorageResult,
-    metadata::Metadata,
+    XSec, XSecError, XSecStorage, XSecStorageError, XSecStorageResult, metadata::Metadata,
 };
-use std::{cell::RefCell, sync::Arc};
+use std::{
+    cell::RefCell,
+    sync::{Arc, Mutex},
+};
 
 #[test]
 fn authentication_errors_remain_distinct() {
@@ -40,6 +42,7 @@ struct StoreState {
     fail_after_save: bool,
     fail_delete: bool,
     fail_cleanup: bool,
+    expect_system_record: bool,
     deletions: Vec<Vec<u8>>,
 }
 #[derive(Default, Clone)]
@@ -79,12 +82,51 @@ impl XSecStorage for Store {
 thread_local! {
     static OBSERVER: RefCell<Option<Store>> = const { RefCell::new(None) };
 }
+pub(super) fn using_fixture_key() -> bool {
+    OBSERVER.with_borrow(Option::is_some)
+}
+
+#[tokio::test]
+async fn unlock_does_not_grant_deletion_rights() {
+    let store = Store::default();
+    OBSERVER.set(Some(store.clone()));
+    let mut x = XSec::new();
+    x.load(store.clone()).await.unwrap();
+    let id = new_resource_id().unwrap();
+    x.create(&Fixture(KIND, id)).await.unwrap();
+    x.lock().unwrap();
+    let protector = XSecSystemProtector::new("account").unwrap();
+    let mut corrupted = store.load().await.unwrap().unwrap();
+    *corrupted.last_mut().unwrap() ^= 1;
+    let bad = Store::default();
+    bad.save(&corrupted).await.unwrap();
+    let mut invalid = XSec::new();
+    invalid.load(bad).await.unwrap();
+    assert!(matches!(
+        invalid.unlock(&protector).await,
+        Err(XSecError::Corrupted)
+    ));
+    assert!(matches!(
+        protector.delete().await,
+        Err(XSecProtectorError::KeyNotFound)
+    ));
+    x.unlock(&protector).await.unwrap();
+    assert!(matches!(
+        protector.delete().await,
+        Err(XSecProtectorError::KeyNotFound)
+    ));
+    assert!(store.0.lock().unwrap().deletions.is_empty());
+}
+
 pub(super) fn record_deletion(tag: &[u8]) -> Option<XSecProtectorResult<()>> {
     OBSERVER.with_borrow(|observer| {
         let mut state = observer.as_ref()?.0.lock().unwrap();
         if let Some(bytes) = &state.bytes {
             let metadata = Metadata::parse(bytes).unwrap();
-            assert!(!metadata.protectors.iter().any(|r| r.kind == KIND));
+            assert_eq!(
+                metadata.protectors.iter().any(|r| r.kind == KIND),
+                state.expect_system_record
+            );
         }
         state.deletions.push(tag.to_vec());
         Some(if state.fail_cleanup {
@@ -93,6 +135,29 @@ pub(super) fn record_deletion(tag: &[u8]) -> Option<XSecProtectorResult<()>> {
             Ok(())
         })
     })
+}
+
+#[tokio::test]
+async fn delete_platform_key_preserves_metadata() {
+    let store = Store::default();
+    OBSERVER.set(Some(store.clone()));
+    let mut xsec = XSec::new();
+    xsec.load(store.clone()).await.unwrap();
+    let id = new_resource_id().unwrap();
+    xsec.create(&Fixture(KIND, id)).await.unwrap();
+    let before = store.load().await.unwrap();
+    store.0.lock().unwrap().expect_system_record = true;
+    let protector = XSecSystemProtector::new("account").unwrap();
+
+    protector.enrolled_id.set(id).unwrap();
+    protector.delete().await.unwrap();
+
+    assert_eq!(store.load().await.unwrap(), before);
+    assert!(xsec.key_protector_kinds().eq([KIND]));
+    assert_eq!(
+        store.0.lock().unwrap().deletions,
+        vec![key_tag(&hash_identity("account").unwrap(), Some(&id))]
+    );
 }
 
 struct Fixture(&'static str, ResourceId);
@@ -118,13 +183,10 @@ impl XSecProtector for Fixture {
     }
 }
 
-impl XSecRevoker for Fixture {
-    fn protector_kind(&self) -> &'static str {
-        self.0
-    }
-
-    fn prepare_revocation(&self, payload: &[u8]) -> XSecProtectorResult<Option<XSecRevocation>> {
-        XSecSystemProtector::new("account")?.prepare_revocation(payload)
+impl Fixture {
+    async fn delete(&self) -> XSecProtectorResult<()> {
+        let tag = key_tag(&hash_identity("account")?, Some(&self.1));
+        record_deletion(&tag).expect("fixture observer")
     }
 }
 
@@ -159,19 +221,19 @@ async fn same_identity_isolated_and_failures_are_retryable() {
     assert!(!String::from_utf8(tag(&a)).unwrap().contains("account"));
 
     store.0.lock().unwrap().fail_save = true;
-    let Err(XSecError::EnrollmentRollback { source, revocation }) =
-        x.add_key_protector_with_revoker(&Fixture(KIND, a)).await
-    else {
-        panic!("expected an enrollment rollback handle");
-    };
-    assert!(matches!(*source, XSecError::Storage(_)));
+    let failed = Fixture(KIND, a);
+    assert!(matches!(
+        x.add_key_protector(&failed).await,
+        Err(XSecError::Storage(_))
+    ));
     assert!(store.0.lock().unwrap().deletions.is_empty());
-    revocation.revoke().await.unwrap();
+    failed.delete().await.unwrap();
     assert_eq!(store.0.lock().unwrap().deletions, vec![tag(&a)]);
 
     store.0.lock().unwrap().fail_save = false;
     x.add_key_protector(&Fixture(KIND, b)).await.unwrap();
     let revoker = XSecSystemProtector::new("account").unwrap();
+    revoker.enrolled_id.set(b).unwrap();
     let wrong_identity = XSecSystemProtector::new("other-account").unwrap();
     assert!(matches!(
         x.remove_key_protector(&wrong_identity).await,
@@ -187,23 +249,47 @@ async fn same_identity_isolated_and_failures_are_retryable() {
 
     store.0.lock().unwrap().fail_save = false;
     store.0.lock().unwrap().fail_cleanup = true;
-    let removal = x.remove_key_protector(&revoker).await.unwrap();
+    x.remove_key_protector(&revoker).await.unwrap();
     assert_eq!(
         x.key_protector_kinds().collect::<Vec<_>>(),
         vec!["password"]
     );
     assert_eq!(store.0.lock().unwrap().deletions, vec![tag(&a)]);
     assert!(matches!(
-        removal.revoke().await,
+        revoker.delete().await,
         Err(XSecProtectorError::AccessDenied)
     ));
     drop(x);
     store.0.lock().unwrap().fail_cleanup = false;
-    removal.revoke().await.unwrap();
+    revoker.delete().await.unwrap();
     assert_eq!(
         store.0.lock().unwrap().deletions,
         vec![tag(&a), tag(&b), tag(&b)]
     );
+}
+
+#[tokio::test]
+async fn failed_registration_leaves_deletion_to_the_caller() {
+    let store = Store::default();
+    OBSERVER.set(Some(store.clone()));
+    let mut x = XSec::new();
+    x.load(store.clone()).await.unwrap();
+    let protector = Fixture(KIND, new_resource_id().unwrap());
+    store.0.lock().unwrap().fail_save = true;
+    store.0.lock().unwrap().fail_cleanup = true;
+    assert!(matches!(
+        x.create(&protector).await,
+        Err(XSecError::Storage(_))
+    ));
+    assert!(!x.is_initialized());
+    assert!(store.0.lock().unwrap().deletions.is_empty());
+    assert!(matches!(
+        protector.delete().await,
+        Err(XSecProtectorError::AccessDenied)
+    ));
+    store.0.lock().unwrap().fail_cleanup = false;
+    protector.delete().await.unwrap();
+    assert_eq!(store.0.lock().unwrap().deletions.len(), 2);
 }
 
 #[tokio::test]
@@ -217,7 +303,7 @@ async fn uncertain_save_does_not_retire_a_possibly_committed_key() {
     store.0.lock().unwrap().fail_load = true;
     let p = Fixture(KIND, new_resource_id().unwrap());
     assert!(matches!(
-        x.add_key_protector_with_revoker(&p).await,
+        x.add_key_protector(&p).await,
         Err(XSecError::EnrollmentCommitUncertain(_))
     ));
     assert!(store.0.lock().unwrap().deletions.is_empty());
@@ -243,19 +329,19 @@ async fn destroy_after_reloading_with_a_different_protector() {
     x.load(store.clone()).await.unwrap();
     let revoker = XSecSystemProtector::new("account").unwrap();
     assert!(matches!(
-        x.destroy_with_revokers(&[&revoker]).await,
+        x.remove_key_protector(&revoker).await,
         Err(XSecError::Locked)
     ));
     x.unlock(&recovery).await.unwrap();
-    let pending = x.destroy_with_revokers(&[&revoker]).await.unwrap();
+    x.remove_key_protector(&revoker).await.unwrap();
+    x.destroy().await.unwrap();
     assert!(x.is_destroyed());
     assert!(store.0.lock().unwrap().deletions.is_empty());
-    let [revocation] = pending.as_slice() else {
-        panic!("expected one revocation")
-    };
-    revocation.revoke().await.unwrap();
-    let tag = key_tag(&hash_identity("account").unwrap(), Some(&id));
-    assert_eq!(store.0.lock().unwrap().deletions, vec![tag]);
+    assert!(matches!(
+        revoker.delete().await,
+        Err(XSecProtectorError::KeyNotFound)
+    ));
+    assert!(store.0.lock().unwrap().deletions.is_empty());
 }
 
 #[tokio::test]
@@ -267,7 +353,7 @@ async fn failed_sync_after_commit_keeps_the_persisted_resource() {
     store.0.lock().unwrap().fail_after_save = true;
     let p = Fixture(KIND, new_resource_id().unwrap());
     assert!(matches!(
-        x.create_with_revoker(&p).await,
+        x.create(&p).await,
         Err(XSecError::EnrollmentCommitUncertain(_))
     ));
     assert!(store.0.lock().unwrap().deletions.is_empty());
@@ -277,35 +363,36 @@ async fn failed_sync_after_commit_keeps_the_persisted_resource() {
 }
 
 #[tokio::test]
-async fn destroy_commits_and_drops_dek_before_cleanup() {
+async fn destroy_leaves_platform_key_deletion_to_the_caller() {
     let mut x = XSec::new();
     let store = Store::default();
     OBSERVER.set(Some(store.clone()));
     x.load(store.clone()).await.unwrap();
-    x.create(&Fixture(KIND, new_resource_id().unwrap()))
-        .await
-        .unwrap();
+    let id = new_resource_id().unwrap();
+    x.create(&Fixture(KIND, id)).await.unwrap();
     let revoker = XSecSystemProtector::new("account").unwrap();
+    revoker.enrolled_id.set(id).unwrap();
+    x.lock().unwrap();
+    x.unlock(&revoker).await.unwrap();
     store.0.lock().unwrap().fail_delete = true;
-    assert!(matches!(
-        x.destroy_with_revokers(&[&revoker]).await,
-        Err(XSecError::Storage(_))
-    ));
+    assert!(matches!(x.destroy().await, Err(XSecError::Storage(_))));
     assert!(store.0.lock().unwrap().deletions.is_empty());
     store.0.lock().unwrap().fail_delete = false;
     store.0.lock().unwrap().fail_cleanup = true;
-    let pending = x.destroy_with_revokers(&[&revoker]).await.unwrap();
+    x.destroy().await.unwrap();
     assert!(x.is_destroyed());
     assert!(matches!(x.encrypt(&[]), Err(XSecError::Destroyed)));
-    let [revocation] = pending.as_slice() else {
-        panic!("expected one revocation")
-    };
+    assert!(store.load().await.unwrap().is_none());
+    assert!(store.0.lock().unwrap().deletions.is_empty());
     assert!(matches!(
-        revocation.revoke().await,
+        revoker.delete().await,
         Err(XSecProtectorError::AccessDenied)
     ));
+    x.destroy().await.unwrap();
+    assert_eq!(store.0.lock().unwrap().deletions.len(), 1);
+    drop(x);
     store.0.lock().unwrap().fail_cleanup = false;
-    revocation.revoke().await.unwrap();
+    revoker.delete().await.unwrap();
     assert_eq!(store.0.lock().unwrap().deletions.len(), 2);
 }
 
@@ -319,17 +406,16 @@ async fn touch_id_isolates_two_enrollments_and_reopens_storage() {
     first.create(&protector).await.unwrap();
     let mut second = XSec::new();
     second.load(Store::default()).await.unwrap();
-    second.create(&protector).await.unwrap();
+    let owner = XSecSystemProtector::new("xsec-macos-test").unwrap();
+    second.create(&owner).await.unwrap();
     let encrypted = second.encrypt(b"test").unwrap();
-    for operation in first.destroy_with_revokers(&[&protector]).await.unwrap() {
-        operation.revoke().await.unwrap();
-    }
+    first.destroy().await.unwrap();
+    protector.delete().await.unwrap();
     let mut reopened = XSec::new();
     reopened.load(second.into_storage().unwrap()).await.unwrap();
     let restored = XSecSystemProtector::new("xsec-macos-test").unwrap();
     reopened.unlock(&restored).await.unwrap();
     assert!(reopened.decrypt(&encrypted).unwrap().as_slice() == b"test");
-    for operation in reopened.destroy_with_revokers(&[&restored]).await.unwrap() {
-        operation.revoke().await.unwrap();
-    }
+    reopened.destroy().await.unwrap();
+    owner.delete().await.unwrap();
 }

@@ -131,6 +131,7 @@ impl<'a> SystemEnvelope<'a> {
         })
     }
 
+    #[cfg(test)]
     pub(super) fn identity(&self) -> &Identity {
         self.identity
     }

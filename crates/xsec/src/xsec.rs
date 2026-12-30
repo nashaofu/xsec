@@ -1,5 +1,5 @@
 use crate::{
-    XSecError, XSecProtector, XSecResult, XSecRevocation, XSecRevoker, XSecStorage,
+    XSecError, XSecProtector, XSecResult, XSecStorage,
     ciphertext::{Ciphertext, CiphertextHeader},
     metadata::{Metadata, ProtectorRecord, validate_kind},
 };
@@ -48,25 +48,7 @@ impl<S: XSecStorage> XSec<S> {
         };
         Ok(())
     }
-    /// Enroll a protector. The caller manages any external resources created
-    /// by this method. Use `create_with_revoker` for a rollback handle on failure.
     pub async fn create<P: XSecProtector>(&mut self, p: &P) -> XSecResult<()> {
-        self.create_inner(p, None).await
-    }
-
-    /// Enroll a protector with explicit support for rolling back its resource.
-    pub async fn create_with_revoker<P: XSecProtector + XSecRevoker>(
-        &mut self,
-        p: &P,
-    ) -> XSecResult<()> {
-        self.create_inner(p, Some(p)).await
-    }
-
-    async fn create_inner<P: XSecProtector>(
-        &mut self,
-        p: &P,
-        revoker: Option<&dyn XSecRevoker>,
-    ) -> XSecResult<()> {
         let (metadata, key) = {
             let storage = match &self.state {
                 State::Uninitialized(storage) => storage,
@@ -76,7 +58,7 @@ impl<S: XSecStorage> XSec<S> {
             let mut raw = Zeroizing::new([0; 32]);
             fill(raw.as_mut()).map_err(|_| XSecError::Crypto)?;
             let key = SecretBox::new(Box::new(*raw));
-            let metadata = Self::enroll(storage, None, &key, p, revoker).await?;
+            let metadata = Self::enroll(storage, None, &key, p).await?;
             (metadata, key)
         };
         let State::Uninitialized(storage) = std::mem::replace(&mut self.state, State::Empty) else {
@@ -103,7 +85,7 @@ impl<S: XSecStorage> XSec<S> {
             State::Uninitialized(_) => XSecStatus::Uninitialized,
             State::Locked(..) => XSecStatus::Locked,
             State::Unlocked(..) => XSecStatus::Unlocked,
-            State::Destroyed(_) => XSecStatus::Destroyed,
+            State::Destroyed(..) => XSecStatus::Destroyed,
         }
     }
     pub async fn unlock<P: XSecProtector>(&mut self, p: &P) -> XSecResult<()> {
@@ -113,7 +95,7 @@ impl<S: XSecStorage> XSec<S> {
                 State::Empty => return Err(XSecError::StorageNotLoaded),
                 State::Uninitialized(_) => return Err(XSecError::NotInitialized),
                 State::Unlocked(..) => return Err(XSecError::AlreadyUnlocked),
-                State::Destroyed(_) => return Err(XSecError::Destroyed),
+                State::Destroyed(..) => return Err(XSecError::Destroyed),
             };
             let record = metadata
                 .protectors
@@ -195,28 +177,11 @@ impl<S: XSecStorage> XSec<S> {
             _ => Vec::new().into_iter(),
         }
     }
-    /// Add an enrollment whose external resources are managed by the caller.
     pub async fn add_key_protector<P: XSecProtector>(&mut self, p: &P) -> XSecResult<()> {
-        self.add_key_protector_inner(p, None).await
-    }
-
-    /// Add an enrollment with explicit support for rolling back its resource.
-    pub async fn add_key_protector_with_revoker<P: XSecProtector + XSecRevoker>(
-        &mut self,
-        p: &P,
-    ) -> XSecResult<()> {
-        self.add_key_protector_inner(p, Some(p)).await
-    }
-
-    async fn add_key_protector_inner<P: XSecProtector>(
-        &mut self,
-        p: &P,
-        revoker: Option<&dyn XSecRevoker>,
-    ) -> XSecResult<()> {
         let State::Unlocked(storage, metadata, key) = &mut self.state else {
             return Err(XSecError::Locked);
         };
-        *metadata = Self::enroll(storage, Some(metadata), key, p, revoker).await?;
+        *metadata = Self::enroll(storage, Some(metadata), key, p).await?;
         Ok(())
     }
 
@@ -225,19 +190,11 @@ impl<S: XSecStorage> XSec<S> {
         previous: Option<&Metadata>,
         key: &SecretBox<[u8; 32]>,
         protector: &P,
-        revoker: Option<&dyn XSecRevoker>,
     ) -> XSecResult<Metadata> {
         let kind = protector.kind();
         let mut next = previous.cloned().unwrap_or_default();
         let index = next.index_for_new_protector(kind)?;
-        if revoker.is_some_and(|revoker| revoker.protector_kind() != kind) {
-            return Err(XSecError::RevokerMismatch);
-        }
         let payload = protector.wrap_key(key).await?;
-        let rollback = match revoker {
-            Some(revoker) => revoker.prepare_revocation(&payload)?,
-            None => None,
-        };
         next.protectors.insert(
             index,
             ProtectorRecord {
@@ -252,12 +209,8 @@ impl<S: XSecStorage> XSec<S> {
                 let Err(error) = storage.save(&bytes).await else {
                     return Ok(next);
                 };
-                if rollback.is_none() {
-                    return Err(error.into());
-                }
-
-                // A directory sync can fail after rename. Roll back only
-                // if the exact pre-save state is still present.
+                // A directory sync can fail after rename. Report uncertainty
+                // unless the exact pre-save state is still present.
                 let original_state_present = match (storage.load().await, previous) {
                     (Ok(None), None) => true,
                     (Ok(Some(bytes)), Some(metadata)) => metadata.matches_encoded(&bytes),
@@ -269,13 +222,7 @@ impl<S: XSecStorage> XSec<S> {
                 error.into()
             }
         };
-        Err(match rollback {
-            Some(revocation) => XSecError::EnrollmentRollback {
-                source: Box::new(error),
-                revocation,
-            },
-            None => error,
-        })
+        Err(error)
     }
 
     pub async fn replace_key_protector<P: XSecProtector>(
@@ -293,82 +240,52 @@ impl<S: XSecStorage> XSec<S> {
         validate_kind(p.kind())?;
         Err(XSecError::ProtectorChangeRequiresKeyRotation)
     }
-    /// Commit removal of the revoker's record and return the operation that
-    /// revokes its resource. The caller must execute or retain that operation.
-    pub async fn remove_key_protector(
+    /// Verify the record with the supplied protector and commit its removal. Only after
+    /// success should the caller delete the resource using the same protector.
+    pub async fn remove_key_protector<P: XSecProtector>(
         &mut self,
-        revoker: &dyn XSecRevoker,
-    ) -> XSecResult<XSecRevocation> {
+        protector: &P,
+    ) -> XSecResult<()> {
         let State::Unlocked(storage, metadata, key) = &mut self.state else {
             return Err(XSecError::Locked);
         };
         let index = metadata
             .protectors
             .iter()
-            .position(|record| record.kind == revoker.protector_kind())
+            .position(|record| record.kind == protector.kind())
             .ok_or(XSecError::ProtectorNotFound)?;
         if metadata.protectors.len() == 1 {
             return Err(XSecError::LastProtector);
         }
-        let revocation = revoker
-            .prepare_revocation(&metadata.protectors[index].payload)?
-            .ok_or(XSecError::ProtectorChangeRequiresKeyRotation)?;
+        let payload = &metadata.protectors[index].payload;
+        metadata.verify(&protector.unwrap_key(payload).await?)?;
         let mut next = metadata.clone();
         next.protectors.remove(index);
         let bytes = next.encode(key)?;
         storage.save(&bytes).await?;
         *metadata = next;
-        Ok(revocation)
+        Ok(())
     }
 
-    /// Delete metadata and drop the in-memory DEK. This operation does not
-    /// revoke external resources that other copies of the metadata may use.
-    pub async fn destroy_metadata(&mut self) -> XSecResult<()> {
+    /// Delete stored metadata and release the DEK. The caller separately
+    /// deletes any external keys using the original protector instances.
+    pub async fn destroy(&mut self) -> XSecResult<()> {
         let storage = match &self.state {
             State::Empty => return Err(XSecError::StorageNotLoaded),
-            State::Destroyed(_) => return Ok(()),
+            State::Destroyed(..) => return Ok(()),
             State::Locked(..) => return Err(XSecError::Locked),
             State::Uninitialized(storage) | State::Unlocked(storage, ..) => storage,
         };
         storage.delete().await?;
-        let storage = match std::mem::replace(&mut self.state, State::Empty) {
-            State::Uninitialized(storage) | State::Unlocked(storage, ..) => storage,
+        self.state = match std::mem::replace(&mut self.state, State::Empty) {
+            State::Uninitialized(storage) | State::Unlocked(storage, ..) => {
+                State::Destroyed(storage)
+            }
             _ => unreachable!(),
         };
-        self.state = State::Destroyed(storage);
         Ok(())
     }
 
-    /// Delete metadata and return the operations for the explicitly supplied
-    /// revokers. Resources without a supplied revoker are left in place.
-    pub async fn destroy_with_revokers(
-        &mut self,
-        revokers: &[&dyn XSecRevoker],
-    ) -> XSecResult<Vec<XSecRevocation>> {
-        let mut operations = Vec::with_capacity(revokers.len());
-        if !revokers.is_empty() {
-            let State::Unlocked(_, metadata, _) = &self.state else {
-                return Err(XSecError::Locked);
-            };
-            for (i, revoker) in revokers.iter().enumerate() {
-                let kind = revoker.protector_kind();
-                if revokers[..i].iter().any(|r| r.protector_kind() == kind) {
-                    return Err(XSecError::ProtectorAlreadyExists);
-                }
-                let record = metadata
-                    .protectors
-                    .iter()
-                    .find(|record| record.kind == kind)
-                    .ok_or(XSecError::ProtectorNotFound)?;
-                let operation = revoker
-                    .prepare_revocation(&record.payload)?
-                    .ok_or(XSecError::ProtectorChangeRequiresKeyRotation)?;
-                operations.push(operation);
-            }
-        }
-        self.destroy_metadata().await?;
-        Ok(operations)
-    }
     pub fn into_storage(self) -> Option<S> {
         match self.state {
             State::Empty => None,
@@ -384,7 +301,7 @@ impl<S: XSecStorage> XSec<S> {
             State::Empty => Err(XSecError::StorageNotLoaded),
             State::Uninitialized(_) => Err(XSecError::NotInitialized),
             State::Locked(..) => Err(XSecError::Locked),
-            State::Destroyed(_) => Err(XSecError::Destroyed),
+            State::Destroyed(..) => Err(XSecError::Destroyed),
         }
     }
 }

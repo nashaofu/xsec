@@ -60,32 +60,11 @@ System protector 不得：
 
 ## 3. Protector 资源删除接口
 
-给 `XSecProtector` 增加默认 `delete()` 方法：
+`XSecProtector` 只定义 `kind()`、`wrap_key()` 和 `unwrap_key()`。
+只有需要清理外部资源的具体保护器提供固有方法 `delete()`。
 
-```rust
-pub trait XSecProtector {
-    fn kind(&self) -> &'static str;
-
-    async fn wrap_key<'a>(
-        &'a self,
-        key: &'a SecretBox<[u8; 32]>,
-    ) -> XSecProtectorResult<Vec<u8>>;
-
-    async fn unwrap_key<'a>(
-        &'a self,
-        payload: &'a [u8],
-    ) -> XSecProtectorResult<SecretBox<[u8; 32]>>;
-
-    async fn delete(&self) -> XSecProtectorResult<()> {
-        Ok(())
-    }
-}
-```
-
-规则：
-
-- 无外部资源的 protector 使用默认空实现；
-- system protector 覆盖 `delete()`；
+- macOS 和 Windows 系统保护器提供 `delete()`。
+- 密码保护器和 Linux 进程内保护器无需 `delete()`。
 - `delete()` 必须幂等；
 - 平台资源已经不存在时视为成功；
 - `delete()` 不得删除其他 protector 实例的资源；
