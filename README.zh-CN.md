@@ -49,6 +49,7 @@ cargo run -p xsec-cli --bin xsec -- del API_TOKEN -f .xsec
 
 ```text
 cargo run -p xsec-cli --bin xsec -- protector add system --identity your-project-id
+cargo run -p xsec-cli --bin xsec -- run --protector system --identity your-project-id -- your-command
 ```
 
 包级说明见 [`crates/xsec/README.md`](crates/xsec/README.md) 和

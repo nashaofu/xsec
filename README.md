@@ -51,6 +51,7 @@ After initialization, supported platforms can add a system protector:
 
 ```text
 cargo run -p xsec-cli --bin xsec -- protector add system --identity your-project-id
+cargo run -p xsec-cli --bin xsec -- run --protector system --identity your-project-id -- your-command
 ```
 
 See [`crates/xsec/README.md`](crates/xsec/README.md) and
