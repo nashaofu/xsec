@@ -36,6 +36,61 @@ Real prompts, credentials, entitlements, desktop agents, and secure hardware
 must be tested on the target device; a successful cross-compilation is not
 runtime evidence.
 
+### System enrollment and cleanup
+
+On macOS each enrollment creates a separate Secure Enclave key. The `XSecMP`
+v2 envelope authenticates a random 128-bit resource ID. The identity is limited
+to 4096 UTF-8 bytes. It is a logical name, independent of the signing identity
+and Keychain access group. Configure Touch ID and test the signed app with
+its data protection Keychain entitlements. Both enrollment and unlock use
+`biometryCurrentSet`. Changing the enrolled fingerprints invalidates access.
+Keep an independent recovery protector.
+
+With `system-protector`, unlock through the same API as a password protector.
+After loading existing metadata on macOS or Windows, supply the enrollment identity.
+
+```rust
+let protector = XSecSystemProtector::new("my-app")?;
+xsec.unlock(&protector).await?;
+```
+
+Linux requires the original live protector.
+Use a new handle for each enrollment. Calling `delete()` on a newly constructed
+handle cannot delete a previously stored key by identity.
+
+Use `create_with_revoker` or `add_key_protector_with_revoker` to enroll a
+protector that supports revocation. If enrollment fails with
+`XSecError::EnrollmentRollback { revocation, .. }`, the write did not take
+effect and the caller can invoke `revocation.revoke().await`. On
+`EnrollmentCommitUncertain`, reload storage to determine its state before
+retrying. Keep exclusive access to the storage during changes, including
+when implementing a custom `XSecStorage`.
+
+After unlocking, supply the revoker for the enrollment you want to remove.
+Use the original enrollment identity for a system protector.
+
+```rust
+let revocation = xsec.remove_key_protector(&protector).await?;
+revocation.revoke().await?;
+```
+
+`remove_key_protector` commits metadata removal before returning the
+revocation handle. Retain the handle to retry a failed `revoke()`, even after
+dropping `XSec`. There is no automatic revocation on drop or durable retry
+state. Custom protectors can implement `XSecRevoker` to supply the same capability.
+
+Use `destroy_metadata()` to delete metadata and clear the in-memory DEK.
+To also revoke externally managed resources, pass their revokers to
+`destroy_with_revokers(&[&protector])`, then execute the returned handles.
+Resources without a supplied revoker remain in place. Initialized storage
+must be unlocked before either operation.
+
+macOS v1 envelopes still unlock. Their keys can be shared, so removing the
+protector returns `ProtectorChangeRequiresKeyRotation`. Metadata destruction
+leaves the shared key in place. To migrate, create fresh storage and re-encrypt the data
+before retiring the old storage. Older clients cannot unlock v2 system records.
+The data ciphertext and password formats are unchanged.
+
 ## Quick start
 
 ```rust
@@ -49,7 +104,9 @@ async fn main() -> XSecResult<()> {
     let protector = XSecPasswordProtector::new(password);
     let mut xsec = XSec::new();
     xsec.load(storage).await?;
-    if !xsec.is_initialized() {
+    if xsec.is_initialized() {
+        xsec.unlock(&protector).await?;
+    } else {
         xsec.create(&protector).await?;
     }
     let ciphertext = xsec.encrypt_with_aad(b"alice@example.com", b"user:123/profile/email")?;
@@ -75,7 +132,7 @@ new → load → uninitialized → create → unlocked ↔ locked
 
 Use `create` only for new storage and `unlock` for existing metadata. Encryption
 and decryption require the unlocked state. `lock` clears the in-memory DEK;
-`destroy` removes the current metadata but cannot erase backups or snapshots.
+`destroy_metadata` removes the current metadata. Backups or snapshots may retain it.
 
 `XSecStorage` stores XSec metadata only. Callers remain responsible for storing
 business ciphertext. `XSecProtector` implementations wrap and unwrap the DEK;
@@ -88,7 +145,7 @@ encryption operation generates a fresh nonce.
 ## Security boundaries
 
 - Password strength determines resistance to offline guessing of stolen metadata.
-- `destroy` removes current metadata but cannot guarantee physical erasure from disks, backups, or snapshots.
+- `destroy_metadata` removes current metadata. It does not guarantee physical erasure from disks, backups, or snapshots.
 - Version 1 does not provide rollback protection, DEK rotation, or multi-device synchronization.
 - A third-party `XSecProtector` can access the plaintext DEK and must be trusted.
 - Losing the storage metadata makes protected data unrecoverable unless a valid backup exists.

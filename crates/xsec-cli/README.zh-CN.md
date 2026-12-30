@@ -54,10 +54,10 @@ xsec del API_TOKEN -f .xsec
 
 ```text
 xsec protector add system --identity your-project-id
-xsec run --protector system -- your-command
+xsec run --protector system --identity your-project-id -- your-command
 ```
 
-identity 只在添加 protector 时需要，之后从受保护的 key storage 中恢复其哈希。不要使用绝对路径生成 identity，否则移动项目会改变它。
+每次使用系统保护器解锁时，都必须通过 `--identity` 传入添加时使用的标识。即使 CLI 自动选中了系统保护器，也需要这个参数。请使用稳定的项目标识，避免使用随项目移动而改变的绝对路径。
 
 ## 运行时行为
 
@@ -80,11 +80,11 @@ xsec protector list
 使用另一个 protector 授权后删除 protector：
 
 ```text
-xsec protector remove system
+xsec protector remove system --identity your-project-id
 ```
 
-需要时可使用 `--unlock-with <password|system>` 选择解锁方式，并使用
-`--password` 从标准输入读取密码。最后一个 protector 不能删除；密码 protector
+删除系统保护器时，`--identity` 必须与注册时一致。可以通过 `--unlock-with` 指定授权所用的保护器。
+使用密码授权时，可用 `--password` 从标准输入读取密码。最后一个保护器必须保留。密码保护器
 的替换或删除在实现 DEK 轮换和密文迁移前会被拒绝。
 
 ## 存储和恢复注意事项

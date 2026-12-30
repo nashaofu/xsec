@@ -13,13 +13,13 @@ path = "src/main.rs"
 
 [dependencies]
 base64ct = { version = "1.8.3", features = ["alloc"] }
-clap = { version = "4.5.48", features = ["derive"] }
+clap = { version = "4.6.10", features = ["derive"] }
 dotenvy = "0.15.7"
 fs2 = "0.4.3"
-rpassword = "7.5.4"
+rpassword = "8.0.0"
 secrecy = "0.10.3"
 tempfile = "3.27.0"
-thiserror = "2.0.20"
-tokio = { version = "1.53.1", features = ["fs", "io-std", "io-util", "macros", "process", "rt-multi-thread"] }
+thiserror = "2.0.27"
+tokio = { version = "1.55.1", features = ["fs", "io-std", "io-util", "macros", "process", "rt-multi-thread"] }
 xsec = { version = "0.0.1", path = "../xsec", default-features = false, features = ["file-storage", "password-protector", "system-protector"] }
-zeroize = "1.9.0"
+zeroize = "1.9.2"

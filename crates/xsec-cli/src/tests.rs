@@ -99,7 +99,60 @@ fn parses_add_system_protector() {
             }),
         }) if identity == "project-id" && storage == std::path::Path::new(".xsec.custom.keys")
     ));
-    assert!(Cli::try_parse_from(["xsec", "get", "TOKEN", "--identity", "project-id"]).is_err());
+}
+
+#[test]
+fn system_unlock_requires_the_enrollment_identity() {
+    for args in [
+        &["xsec", "get", "TOKEN", "--protector", "system"][..],
+        &["xsec", "set", "TOKEN", "--protector", "system"],
+        &["xsec", "run", "--protector", "system"],
+        &["xsec", "encrypt", "--protector", "system"],
+        &["xsec", "decrypt", "--protector", "system"],
+        &[
+            "xsec",
+            "protector",
+            "remove",
+            "system",
+            "--unlock-with",
+            "system",
+        ],
+    ] {
+        let mut args = args.to_vec();
+        let tail: &[&str] = if args[1] == "run" {
+            &["--", "printenv"]
+        } else {
+            &[]
+        };
+        let err = Cli::try_parse_from(args.iter().chain(tail)).err().unwrap();
+        assert_eq!(err.kind(), clap::error::ErrorKind::MissingRequiredArgument);
+        assert!(err.to_string().contains("--identity"));
+        args.extend(["--identity", "project-id"]);
+        assert!(Cli::try_parse_from(args.iter().chain(tail)).is_ok());
+        args.push("--password");
+        if args[1] != "protector" {
+            assert!(Cli::try_parse_from(args.iter().chain(tail)).is_err());
+        }
+    }
+}
+
+#[tokio::test]
+async fn inferred_protector_also_checks_identity_before_unlock() {
+    let mut xsec = FileXSec::new();
+    assert!(matches!(
+        crate::storage::unlock_with(&mut xsec, ProtectorKind::System, false, None).await,
+        Err(CliError::SystemIdentityRequired)
+    ));
+    assert!(matches!(
+        crate::storage::unlock_with(
+            &mut xsec,
+            ProtectorKind::Password,
+            false,
+            Some("project-id")
+        )
+        .await,
+        Err(CliError::UnexpectedIdentity)
+    ));
 }
 
 #[test]
@@ -113,6 +166,8 @@ fn parses_remove_protector() {
         ".xsec.custom.keys",
         "--unlock-with",
         "password",
+        "--identity",
+        "project-id",
         "--password",
     ])
     .unwrap();
@@ -123,9 +178,10 @@ fn parses_remove_protector() {
                 kind: ProtectorKind::System,
                 storage,
                 unlock_with: Some(ProtectorKind::Password),
+                identity: Some(identity),
                 password: true,
             }),
-        }) if storage == std::path::Path::new(".xsec.custom.keys")
+        }) if storage == std::path::Path::new(".xsec.custom.keys") && identity == "project-id"
     ));
 }
 

@@ -69,6 +69,7 @@ impl<'a> SystemEnvelope<'a> {
         Self::parse_inner(payload, Some(expected_identity))
     }
 
+    #[cfg(test)]
     pub(super) fn parse_stored(payload: &'a [u8]) -> XSecProtectorResult<Self> {
         Self::parse_inner(payload, None)
     }
@@ -251,7 +252,7 @@ mod tests {
     ) {
         (
             SecretBox::new(Box::new([9; KEY_SIZE])),
-            hash_identity("test-account"),
+            hash_identity("test-account").unwrap(),
             Challenge([4; CHALLENGE_SIZE]),
             WindowsHelloPrf::from_signature(b"stable-windows-hello-signature"),
         )
@@ -289,7 +290,7 @@ mod tests {
         let payload = seal_key(&key, &identity, &[5; RESOURCE_ID_SIZE], &challenge, &prf).unwrap();
 
         assert!(matches!(
-            SystemEnvelope::parse(&payload, &hash_identity("another-account")),
+            SystemEnvelope::parse(&payload, &hash_identity("another-account").unwrap()),
             Err(XSecProtectorError::KeyInvalidated)
         ));
     }

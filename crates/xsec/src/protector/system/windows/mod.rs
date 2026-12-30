@@ -1,7 +1,7 @@
 mod crypto;
 
 use self::crypto::{Challenge, Identity, ResourceId, SystemEnvelope, WindowsHelloPrf};
-use super::hash_identity;
+use super::{KIND, hash_identity};
 use crate::{XSecProtector, XSecProtectorError, XSecProtectorResult};
 use secrecy::SecretBox;
 use windows::{
@@ -15,7 +15,6 @@ use windows::{
 };
 use zeroize::Zeroize;
 
-const KIND: &str = "system";
 const CREDENTIAL_PREFIX: &str = "xsec-system-";
 const MAX_SIGNATURE_SIZE: usize = 16 * 1024;
 
@@ -27,17 +26,17 @@ pub struct XSecSystemProtector {
 
 impl XSecSystemProtector {
     pub fn new(identity: impl Into<String>) -> XSecProtectorResult<Self> {
-        let identity = hash_identity(&identity.into());
+        let identity = hash_identity(&identity.into())?;
         let mut resource_id = [0; 16];
         getrandom::fill(&mut resource_id).map_err(|_| XSecProtectorError::Internal)?;
         Ok(Self::from_parts(identity, resource_id))
     }
 
-    pub(crate) fn from_payload(payload: &[u8]) -> XSecProtectorResult<Self> {
-        let envelope = SystemEnvelope::parse_stored(payload)?;
+    pub(super) fn revocation_target(&self, payload: &[u8]) -> XSecProtectorResult<Option<Self>> {
+        let envelope = SystemEnvelope::parse(payload, &self.identity)?;
         let identity = *envelope.identity();
         let resource_id = *envelope.resource_id();
-        Ok(Self::from_parts(identity, resource_id))
+        Ok(Some(Self::from_parts(identity, resource_id)))
     }
 
     fn from_parts(identity: Identity, resource_id: ResourceId) -> Self {
@@ -79,7 +78,7 @@ impl XSecSystemProtector {
         .map_err(map_error)?;
         match result.Status().map_err(map_error)? {
             KeyCredentialStatus::Success => result.Credential().map_err(map_error),
-            KeyCredentialStatus::CredentialAlreadyExists => self.open_credential().await,
+            KeyCredentialStatus::CredentialAlreadyExists => Err(XSecProtectorError::Incompatible),
             status => Err(map_credential_status(status)),
         }
     }
@@ -154,12 +153,9 @@ impl XSecProtector for XSecSystemProtector {
         payload: &'a [u8],
     ) -> XSecProtectorResult<SecretBox<[u8; 32]>> {
         let envelope = SystemEnvelope::parse(payload, &self.identity)?;
-        let prf = self.authorize(envelope.challenge()).await?;
+        let recipient = Self::from_parts(self.identity, *envelope.resource_id());
+        let prf = recipient.authorize(envelope.challenge()).await?;
         envelope.open(&prf)
-    }
-
-    async fn delete(&self) -> XSecProtectorResult<()> {
-        XSecSystemProtector::delete(self).await
     }
 }
 
@@ -205,7 +201,7 @@ fn map_error(_error: windows::core::Error) -> XSecProtectorError {
 }
 
 fn is_not_found(error: &windows::core::Error) -> bool {
-    matches!(error.code().0 as u32, 0x80090016 | 0x80070490)
+    matches!(error.code().0 as u32, 0x8009000D | 0x80090016 | 0x80070490)
 }
 
 #[cfg(test)]

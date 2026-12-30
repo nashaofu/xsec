@@ -136,6 +136,13 @@ pub(crate) struct UnlockArgs {
     /// Protector to use when more than one is configured.
     #[arg(long, value_enum)]
     pub(crate) protector: Option<ProtectorKind>,
+    /// Identity used when adding the system protector. Required for system unlock.
+    #[arg(
+        long,
+        required_if_eq("protector", "system"),
+        conflicts_with = "password"
+    )]
+    pub(crate) identity: Option<String>,
     /// Read the password from standard input instead of prompting.
     #[arg(long)]
     pub(crate) password: bool,
@@ -200,6 +207,9 @@ pub(crate) struct RemoveProtectorArgs {
     /// Protector used to authorize the removal.
     #[arg(long, value_enum)]
     pub(crate) unlock_with: Option<ProtectorKind>,
+    /// Identity used to enroll the system protector being removed.
+    #[arg(long, required_if_eq_any([("kind", "system"), ("unlock_with", "system")]))]
+    pub(crate) identity: Option<String>,
     /// Read the password from standard input instead of prompting.
     #[arg(long)]
     pub(crate) password: bool,

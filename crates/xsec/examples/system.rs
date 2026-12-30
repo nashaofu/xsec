@@ -4,22 +4,27 @@ use xsec::{XSec, XSecError, XSecFileStorage, XSecProtectorError, XSecResult, XSe
 async fn main() -> XSecResult<()> {
     let storage = XSecFileStorage::new("target/system.xsec.keys");
 
-    if std::env::args().any(|arg| arg == "--delete") {
-        let protector = XSecSystemProtector::new("xsec-example-system")?;
-        protector.delete().await?;
-        println!("Deleted the system protector key.");
-        return Ok(());
-    }
-
+    let protector = XSecSystemProtector::new("xsec-example-system")?;
     let mut xsec = XSec::new();
     xsec.load(storage).await?;
 
+    if std::env::args().any(|arg| arg == "--delete") {
+        if xsec.is_initialized() {
+            xsec.unlock(&protector).await?;
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            for revocation in xsec.destroy_with_revokers(&[&protector]).await? {
+                revocation.revoke().await?;
+            }
+            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+            xsec.destroy_metadata().await?;
+            println!("Deleted the example storage.");
+        }
+        return Ok(());
+    }
     let result = if xsec.is_initialized() {
-        let protector = XSecSystemProtector::new("xsec-example-system")?;
         xsec.unlock(&protector).await
     } else {
-        let protector = XSecSystemProtector::new("xsec-example-system")?;
-        xsec.create(&protector).await
+        xsec.create_with_revoker(&protector).await
     };
     if let Err(error) = result {
         match error {
@@ -39,7 +44,12 @@ async fn main() -> XSecResult<()> {
                 );
                 return Ok(());
             }
-            error => return Err(error),
+            error => {
+                if let XSecError::EnrollmentRollback { revocation, .. } = &error {
+                    revocation.revoke().await?;
+                }
+                return Err(error);
+            }
         }
     }
 

@@ -49,6 +49,12 @@ pub(crate) enum CliError {
     PasswordInputTooLarge,
     #[error("`--password` can only be used with the password protector")]
     UnexpectedPasswordInput,
+    #[error("`--identity` is required to unlock with or remove the system protector")]
+    SystemIdentityRequired,
+    #[error("the protector record was removed but its resource could not be revoked")]
+    RevocationAfterRemoval(#[source] XSecProtectorError),
+    #[error("`--identity` can only be used to unlock with the system protector")]
+    UnexpectedIdentity,
     #[error("storage has not been initialized at `{0}`")]
     StorageNotInitialized(String),
     #[error("select a configured protector with `--protector`; available: {0}")]

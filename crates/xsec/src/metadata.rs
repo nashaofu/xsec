@@ -22,7 +22,7 @@ pub(crate) struct ProtectorRecord {
     pub(crate) payload: Vec<u8>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(crate) struct Metadata {
     pub(crate) protectors: Vec<ProtectorRecord>,
     authenticated: Vec<u8>,
@@ -30,11 +30,16 @@ pub(crate) struct Metadata {
 }
 
 impl Metadata {
-    pub(crate) fn new(protectors: Vec<ProtectorRecord>) -> Self {
-        Self {
-            protectors,
-            authenticated: Vec::new(),
-            mac: [0; MAC_LENGTH],
+    /// Validate the new kind and capacity, then return its index in kind order.
+    pub(crate) fn index_for_new_protector(&self, kind: &str) -> XSecResult<usize> {
+        validate_kind(kind)?;
+        match self
+            .protectors
+            .binary_search_by(|r| r.kind.as_str().cmp(kind))
+        {
+            Ok(_) => Err(XSecError::ProtectorAlreadyExists),
+            Err(_) if self.protectors.len() >= MAX_PROTECTORS => Err(XSecError::Corrupted),
+            Err(index) => Ok(index),
         }
     }
 
@@ -95,7 +100,6 @@ impl Metadata {
     }
 
     pub(crate) fn encode(&mut self, dek: &SecretBox<[u8; 32]>) -> XSecResult<Vec<u8>> {
-        self.protectors.sort_by(|a, b| a.kind.cmp(&b.kind));
         if self.protectors.is_empty() || self.protectors.len() > MAX_PROTECTORS {
             return Err(XSecError::Corrupted);
         }
@@ -125,6 +129,11 @@ impl Metadata {
         self.mac = calculate_mac(dek, &bytes)?;
         bytes.extend_from_slice(&self.mac);
         Ok(bytes)
+    }
+
+    /// Compare a storage readback with the already authenticated snapshot.
+    pub(crate) fn matches_encoded(&self, bytes: &[u8]) -> bool {
+        bytes.strip_prefix(self.authenticated.as_slice()) == Some(self.mac.as_slice())
     }
 
     pub(crate) fn verify(&self, dek: &SecretBox<[u8; 32]>) -> XSecResult<()> {

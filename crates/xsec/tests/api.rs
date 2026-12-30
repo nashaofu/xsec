@@ -2,7 +2,10 @@ use secrecy::{ExposeSecret, SecretBox};
 use std::{
     future::{Future, pending, poll_fn},
     pin::Pin,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     task::Poll,
 };
 #[cfg(feature = "file-storage")]
@@ -13,8 +16,8 @@ use xsec::XSecFileStorage;
 ))]
 use xsec::XSecSystemProtector;
 use xsec::{
-    XSec, XSecError, XSecProtector, XSecProtectorError, XSecProtectorResult, XSecStatus,
-    XSecStorage, XSecStorageError, XSecStorageResult,
+    XSec, XSecError, XSecProtector, XSecProtectorError, XSecProtectorResult, XSecRevocation,
+    XSecRevoker, XSecStatus, XSecStorage, XSecStorageError, XSecStorageResult,
 };
 #[derive(Clone, Default)]
 struct Mem(Arc<Mutex<Option<Vec<u8>>>>);
@@ -48,6 +51,69 @@ impl XSecProtector for P {
             .map_err(|_| XSecProtectorError::AuthenticationFailed)?;
         Ok(SecretBox::new(Box::new(v)))
     }
+}
+
+impl XSecRevoker for P {
+    fn protector_kind(&self) -> &'static str {
+        self.0
+    }
+
+    fn prepare_revocation(&self, _: &[u8]) -> XSecProtectorResult<Option<XSecRevocation>> {
+        Ok(None)
+    }
+}
+
+struct CustomRevoker(Arc<AtomicUsize>);
+
+impl XSecRevoker for CustomRevoker {
+    fn protector_kind(&self) -> &'static str {
+        "vendor.key"
+    }
+
+    fn prepare_revocation(&self, payload: &[u8]) -> XSecProtectorResult<Option<XSecRevocation>> {
+        if payload.len() != 32 {
+            return Err(XSecProtectorError::InvalidData);
+        }
+        let attempts = self.0.clone();
+        Ok(Some(XSecRevocation::new(move || {
+            let attempts = attempts.clone();
+            async move {
+                match attempts.fetch_add(1, Ordering::Relaxed) {
+                    0 => Err(XSecProtectorError::Unavailable),
+                    _ => Ok(()),
+                }
+            }
+        })))
+    }
+}
+
+#[tokio::test]
+async fn custom_revocation_can_be_retried_after_dropping_xsec() {
+    let storage = Mem::default();
+    let recovery = P("recovery", 7);
+    let mut xsec = XSec::new();
+    xsec.load(storage.clone()).await.unwrap();
+    xsec.create(&recovery).await.unwrap();
+    xsec.add_key_protector(&P("vendor.key", 11)).await.unwrap();
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let revocation = xsec
+        .remove_key_protector(&CustomRevoker(calls.clone()))
+        .await
+        .unwrap();
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+    drop(xsec);
+
+    let mut reopened = XSec::new();
+    reopened.load(storage).await.unwrap();
+    reopened.unlock(&recovery).await.unwrap();
+    assert!(reopened.key_protector_kinds().eq(["recovery"]));
+    assert!(matches!(
+        revocation.revoke().await,
+        Err(XSecProtectorError::Unavailable)
+    ));
+    revocation.revoke().await.unwrap();
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
 }
 
 struct FailingProtector;
@@ -187,7 +253,7 @@ async fn destroy_error_preserves_unlocked_state() {
     xsec.create(&P("test", 7)).await.unwrap();
 
     assert!(matches!(
-        xsec.destroy().await,
+        xsec.destroy_metadata().await,
         Err(XSecError::Storage(XSecStorageError::Unavailable))
     ));
     assert_eq!(xsec.status(), XSecStatus::Unlocked);
@@ -236,6 +302,31 @@ async fn rejects_protector_replacement_without_data_key_rotation() {
 }
 
 #[tokio::test]
+async fn custom_protectors_survive_reload_without_implicit_revocation() {
+    let storage = Mem::default();
+    let mut xsec = XSec::new();
+    xsec.load(storage.clone()).await.unwrap();
+    xsec.create(&P("vendor.z", 1)).await.unwrap();
+    xsec.add_key_protector(&P("vendor.a", 2)).await.unwrap();
+    assert!(matches!(
+        xsec.add_key_protector(&P("vendor.a", 3)).await,
+        Err(XSecError::ProtectorAlreadyExists)
+    ));
+    drop(xsec);
+
+    let mut reloaded = XSec::new();
+    reloaded.load(storage.clone()).await.unwrap();
+    reloaded.unlock(&P("vendor.a", 2)).await.unwrap();
+    assert!(matches!(
+        reloaded.remove_key_protector(&P("vendor.z", 1)).await,
+        Err(XSecError::ProtectorChangeRequiresKeyRotation)
+    ));
+    assert!(reloaded.key_protector_kinds().eq(["vendor.a", "vendor.z"]));
+    reloaded.destroy_metadata().await.unwrap();
+    assert!(storage.load().await.unwrap().is_none());
+}
+
+#[tokio::test]
 async fn rejects_password_removal_without_data_key_rotation() {
     let mut xsec = XSec::new();
     xsec.load(Mem::default()).await.unwrap();
@@ -243,7 +334,7 @@ async fn rejects_password_removal_without_data_key_rotation() {
     xsec.add_key_protector(&P("recovery", 11)).await.unwrap();
 
     assert!(matches!(
-        xsec.remove_key_protector("password").await,
+        xsec.remove_key_protector(&P("password", 7)).await,
         Err(XSecError::ProtectorChangeRequiresKeyRotation)
     ));
     assert_eq!(
@@ -308,4 +399,62 @@ async fn system_protector_is_explicitly_unavailable_without_a_backend() {
         protector.check_availability().await,
         Err(XSecProtectorError::Unavailable)
     ));
+}
+
+#[tokio::test]
+async fn locked_destroy_preserves_storage_until_authenticated() {
+    let storage = Mem::default();
+    let p = P("password", 7);
+    let mut xsec = XSec::new();
+    xsec.load(storage.clone()).await.unwrap();
+    xsec.create(&p).await.unwrap();
+    xsec.lock().unwrap();
+    assert!(matches!(
+        xsec.destroy_metadata().await,
+        Err(XSecError::Locked)
+    ));
+    assert!(storage.load().await.unwrap().is_some());
+
+    let mut reloaded = XSec::new();
+    reloaded.load(storage.clone()).await.unwrap();
+    assert!(reloaded.unlock(&P("password", 8)).await.is_err());
+    assert!(matches!(
+        reloaded.destroy_metadata().await,
+        Err(XSecError::Locked)
+    ));
+    reloaded.unlock(&p).await.unwrap();
+    reloaded.destroy_metadata().await.unwrap();
+    assert!(storage.load().await.unwrap().is_none());
+    assert!(reloaded.is_destroyed());
+    reloaded.destroy_metadata().await.unwrap();
+}
+
+#[cfg(feature = "system-protector")]
+#[test]
+fn system_identity_limit_is_in_utf8_bytes_and_never_panics() {
+    assert!(xsec::XSecSystemProtector::new("é".repeat(2048)).is_ok());
+    assert!(matches!(
+        xsec::XSecSystemProtector::new("é".repeat(2048) + "a"),
+        Err(XSecProtectorError::InvalidData)
+    ));
+}
+
+#[cfg(feature = "system-protector")]
+#[tokio::test]
+async fn system_unlock_requires_a_valid_record() {
+    let protector = xsec::XSecSystemProtector::new("project-id").unwrap();
+    let mut x = XSec::new();
+    x.load(Mem::default()).await.unwrap();
+    x.create(&P("password", 7)).await.unwrap();
+    x.lock().unwrap();
+    assert!(matches!(
+        x.unlock(&protector).await,
+        Err(XSecError::ProtectorNotFound)
+    ));
+    x.unlock(&P("password", 7)).await.unwrap();
+    x.add_key_protector(&P("system", 8)).await.unwrap();
+    x.lock().unwrap();
+    assert!(x.unlock(&protector).await.is_err());
+    assert!(matches!(x.destroy_metadata().await, Err(XSecError::Locked)));
+    x.unlock(&P("password", 7)).await.unwrap();
 }

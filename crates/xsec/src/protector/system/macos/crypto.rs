@@ -12,7 +12,9 @@ use crate::{XSecProtectorError, XSecProtectorResult};
 const MAGIC: &[u8; 6] = b"XSecMP";
 const WINDOWS_MAGIC: &[u8; 6] = b"XSecSP";
 const LINUX_MAGIC: &[u8; 6] = b"XSecLP";
-const ENVELOPE_VERSION: u16 = 1;
+const LEGACY_VERSION: u16 = 1;
+const ENVELOPE_VERSION: u16 = 2;
+const RESOURCE_ID_SIZE: usize = 16;
 const KEY_SIZE: usize = 32;
 const IDENTITY_SIZE: usize = 32;
 const KEY_HASH_SIZE: usize = 32;
@@ -21,16 +23,24 @@ const SALT_SIZE: usize = 32;
 const NONCE_SIZE: usize = 12;
 const TAG_SIZE: usize = 16;
 const KDF_INFO: &[u8] = b"xsec:macos-secure-enclave:kek";
-const HEADER_SIZE: usize =
-    MAGIC.len() + 2 + IDENTITY_SIZE + KEY_HASH_SIZE + PUBLIC_KEY_SIZE + SALT_SIZE + NONCE_SIZE;
+const HEADER_SIZE: usize = MAGIC.len()
+    + 2
+    + IDENTITY_SIZE
+    + RESOURCE_ID_SIZE
+    + KEY_HASH_SIZE
+    + PUBLIC_KEY_SIZE
+    + SALT_SIZE
+    + NONCE_SIZE;
 const PAYLOAD_SIZE: usize = HEADER_SIZE + KEY_SIZE + TAG_SIZE;
 
 pub(super) type Identity = [u8; IDENTITY_SIZE];
+pub(super) type ResourceId = [u8; RESOURCE_ID_SIZE];
 pub(super) type PublicKey = [u8; PUBLIC_KEY_SIZE];
 pub(super) type SharedSecret = Zeroizing<[u8; KEY_SIZE]>;
 
 pub(super) struct MacosEnvelope<'a> {
     identity: &'a Identity,
+    resource_id: Option<&'a ResourceId>,
     recipient_key_hash: &'a [u8; KEY_HASH_SIZE],
     ephemeral_public_key: &'a PublicKey,
     salt: &'a [u8; SALT_SIZE],
@@ -47,6 +57,7 @@ impl<'a> MacosEnvelope<'a> {
         Self::parse_inner(payload, Some(expected_identity))
     }
 
+    #[cfg(test)]
     pub(super) fn parse_stored(payload: &'a [u8]) -> XSecProtectorResult<Self> {
         Self::parse_inner(payload, None)
     }
@@ -61,14 +72,17 @@ impl<'a> MacosEnvelope<'a> {
         ) {
             return Err(XSecProtectorError::Incompatible);
         }
-        if payload.len() != PAYLOAD_SIZE {
-            return Err(XSecProtectorError::InvalidData);
-        }
         if payload.get(..MAGIC.len()) != Some(MAGIC) {
             return Err(XSecProtectorError::InvalidData);
         }
-        if read_u16(payload, MAGIC.len())? != ENVELOPE_VERSION {
-            return Err(XSecProtectorError::Unsupported);
+        let id_size = match read_u16(payload, MAGIC.len())? {
+            LEGACY_VERSION => 0,
+            ENVELOPE_VERSION => RESOURCE_ID_SIZE,
+            _ => return Err(XSecProtectorError::Unsupported),
+        };
+        let header_size = HEADER_SIZE - RESOURCE_ID_SIZE + id_size;
+        if payload.len() != header_size + KEY_SIZE + TAG_SIZE {
+            return Err(XSecProtectorError::InvalidData);
         }
 
         let identity_start = MAGIC.len() + 2;
@@ -78,7 +92,12 @@ impl<'a> MacosEnvelope<'a> {
             return Err(XSecProtectorError::KeyInvalidated);
         }
 
-        let key_hash_start = identity_end;
+        let resource_id = if id_size == 0 {
+            None
+        } else {
+            Some(array(payload, identity_end)?)
+        };
+        let key_hash_start = identity_end + id_size;
         let key_hash_end = key_hash_start + KEY_HASH_SIZE;
         let public_key_start = key_hash_end;
         let public_key_end = public_key_start + PUBLIC_KEY_SIZE;
@@ -92,17 +111,22 @@ impl<'a> MacosEnvelope<'a> {
 
         Ok(Self {
             identity,
+            resource_id,
             recipient_key_hash: array(payload, key_hash_start)?,
             ephemeral_public_key,
             salt: array(payload, salt_start)?,
             nonce: array(payload, nonce_start)?,
-            header: &payload[..HEADER_SIZE],
-            ciphertext: &payload[HEADER_SIZE..],
+            header: &payload[..header_size],
+            ciphertext: &payload[header_size..],
         })
     }
 
     pub(super) fn identity(&self) -> &Identity {
         self.identity
+    }
+
+    pub(super) fn resource_id(&self) -> Option<&ResourceId> {
+        self.resource_id
     }
 
     pub(super) fn recipient_key_hash(&self) -> &[u8; KEY_HASH_SIZE] {
@@ -151,6 +175,7 @@ impl<'a> MacosEnvelope<'a> {
 pub(super) fn seal_key(
     key: &SecretBox<[u8; KEY_SIZE]>,
     identity: &Identity,
+    resource_id: &ResourceId,
     recipient_key_hash: &[u8; KEY_HASH_SIZE],
     ephemeral_public_key: &PublicKey,
     shared_secret: &SharedSecret,
@@ -164,6 +189,8 @@ pub(super) fn seal_key(
     envelope.extend_from_slice(MAGIC);
     envelope.extend_from_slice(&ENVELOPE_VERSION.to_be_bytes());
     envelope.extend_from_slice(identity);
+    // GCM authenticates the entire header, including the resource selector.
+    envelope.extend_from_slice(resource_id);
     envelope.extend_from_slice(recipient_key_hash);
     envelope.extend_from_slice(ephemeral_public_key);
     envelope.extend_from_slice(&salt);
@@ -218,7 +245,9 @@ mod tests {
     use sha2::{Digest, Sha256};
 
     const IDENTITY_OFFSET: usize = MAGIC.len() + 2;
-    const KEY_HASH_OFFSET: usize = IDENTITY_OFFSET + IDENTITY_SIZE;
+    const RESOURCE_ID: ResourceId = [5; RESOURCE_ID_SIZE];
+    const RESOURCE_OFFSET: usize = IDENTITY_OFFSET + IDENTITY_SIZE;
+    const KEY_HASH_OFFSET: usize = RESOURCE_OFFSET + RESOURCE_ID_SIZE;
     const PUBLIC_KEY_OFFSET: usize = KEY_HASH_OFFSET + KEY_HASH_SIZE;
     const SALT_OFFSET: usize = PUBLIC_KEY_OFFSET + PUBLIC_KEY_SIZE;
     const NONCE_OFFSET: usize = SALT_OFFSET + SALT_SIZE;
@@ -234,7 +263,7 @@ mod tests {
         public_key[0] = 4;
         (
             SecretBox::new(Box::new([9; KEY_SIZE])),
-            hash_identity("test-account"),
+            hash_identity("test-account").unwrap(),
             Sha256::digest(public_key).into(),
             public_key,
             Zeroizing::new([7; KEY_SIZE]),
@@ -244,25 +273,83 @@ mod tests {
     #[test]
     fn envelope_round_trip() {
         let (key, identity, key_hash, public_key, shared_secret) = fixture();
-        let payload = seal_key(&key, &identity, &key_hash, &public_key, &shared_secret).unwrap();
+        let payload = seal_key(
+            &key,
+            &identity,
+            &RESOURCE_ID,
+            &key_hash,
+            &public_key,
+            &shared_secret,
+        )
+        .unwrap();
         let envelope = MacosEnvelope::parse(&payload, &identity).unwrap();
         let stored_envelope = MacosEnvelope::parse_stored(&payload).unwrap();
         let opened = envelope.open(&shared_secret).unwrap();
 
         assert_eq!(payload.len(), PAYLOAD_SIZE);
-        assert_eq!(opened.expose_secret(), key.expose_secret());
+        assert!(opened.expose_secret() == key.expose_secret());
+        assert_eq!(stored_envelope.resource_id(), Some(&RESOURCE_ID));
         assert_eq!(stored_envelope.identity(), &identity);
         assert_eq!(envelope.recipient_key_hash(), &key_hash);
         assert_eq!(envelope.ephemeral_public_key(), &public_key);
     }
 
     #[test]
+    fn legacy_envelope_opens_without_a_resource_id() {
+        let (key, identity, key_hash, public_key, secret) = fixture();
+        let salt = [1; SALT_SIZE];
+        let nonce = [2; NONCE_SIZE];
+        let mut header = [
+            b"XSecMP".as_slice(),
+            &1u16.to_be_bytes(),
+            &identity,
+            &key_hash,
+            &public_key,
+            &salt,
+            &nonce,
+        ]
+        .concat();
+        let mut kek = Zeroizing::new([0u8; 32]);
+        Hkdf::<Sha256>::new(Some(&salt), &secret[..])
+            .expand_multi_info(
+                &[b"xsec:macos-secure-enclave:kek", &identity, &key_hash],
+                kek.as_mut(),
+            )
+            .unwrap();
+        let body = Aes256Gcm::new_from_slice(&kek[..])
+            .unwrap()
+            .encrypt(
+                &nonce.into(),
+                Payload {
+                    msg: key.expose_secret(),
+                    aad: &header,
+                },
+            )
+            .unwrap();
+        header.extend(body);
+        let envelope = MacosEnvelope::parse(&header, &identity).unwrap();
+        assert!(envelope.resource_id().is_none());
+        use crate::{XSecRevoker, XSecSystemProtector};
+        let protector = XSecSystemProtector::new("test-account").unwrap();
+        assert!(protector.prepare_revocation(&header).unwrap().is_none());
+        assert!(envelope.open(&secret).unwrap().expose_secret() == key.expose_secret());
+    }
+
+    #[test]
     fn wrong_identity_and_key_are_rejected() {
         let (key, identity, key_hash, public_key, shared_secret) = fixture();
-        let payload = seal_key(&key, &identity, &key_hash, &public_key, &shared_secret).unwrap();
+        let payload = seal_key(
+            &key,
+            &identity,
+            &RESOURCE_ID,
+            &key_hash,
+            &public_key,
+            &shared_secret,
+        )
+        .unwrap();
 
         assert!(matches!(
-            MacosEnvelope::parse(&payload, &hash_identity("another-account")),
+            MacosEnvelope::parse(&payload, &hash_identity("another-account").unwrap()),
             Err(XSecProtectorError::KeyInvalidated)
         ));
 
@@ -276,9 +363,18 @@ mod tests {
     #[test]
     fn authenticated_fields_reject_tampering() {
         let (key, identity, key_hash, public_key, shared_secret) = fixture();
-        let payload = seal_key(&key, &identity, &key_hash, &public_key, &shared_secret).unwrap();
+        let payload = seal_key(
+            &key,
+            &identity,
+            &RESOURCE_ID,
+            &key_hash,
+            &public_key,
+            &shared_secret,
+        )
+        .unwrap();
 
         for offset in [
+            RESOURCE_OFFSET,
             KEY_HASH_OFFSET,
             PUBLIC_KEY_OFFSET + 1,
             SALT_OFFSET,
@@ -299,7 +395,15 @@ mod tests {
     #[test]
     fn parser_rejects_invalid_framing_version_and_platform() {
         let (key, identity, key_hash, public_key, shared_secret) = fixture();
-        let payload = seal_key(&key, &identity, &key_hash, &public_key, &shared_secret).unwrap();
+        let payload = seal_key(
+            &key,
+            &identity,
+            &RESOURCE_ID,
+            &key_hash,
+            &public_key,
+            &shared_secret,
+        )
+        .unwrap();
 
         assert!(matches!(
             MacosEnvelope::parse(&payload[..payload.len() - 1], &identity),
@@ -314,7 +418,7 @@ mod tests {
         ));
 
         let mut wrong_version = payload;
-        wrong_version[MAGIC.len()..MAGIC.len() + 2].copy_from_slice(&2u16.to_be_bytes());
+        wrong_version[MAGIC.len()..MAGIC.len() + 2].copy_from_slice(&3u16.to_be_bytes());
         assert!(matches!(
             MacosEnvelope::parse(&wrong_version, &identity),
             Err(XSecProtectorError::Unsupported)
@@ -331,8 +435,15 @@ mod tests {
     #[test]
     fn parser_rejects_invalid_public_key_encoding() {
         let (key, identity, key_hash, public_key, shared_secret) = fixture();
-        let mut payload =
-            seal_key(&key, &identity, &key_hash, &public_key, &shared_secret).unwrap();
+        let mut payload = seal_key(
+            &key,
+            &identity,
+            &RESOURCE_ID,
+            &key_hash,
+            &public_key,
+            &shared_secret,
+        )
+        .unwrap();
         payload[PUBLIC_KEY_OFFSET] = 2;
 
         assert!(matches!(

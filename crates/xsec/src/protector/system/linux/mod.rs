@@ -3,10 +3,9 @@ use std::sync::{Mutex, MutexGuard};
 use secrecy::{ExposeSecret, SecretBox};
 use secure_types::SecureArray;
 
-use super::hash_identity;
+use super::{KIND, hash_identity};
 use crate::{XSecProtector, XSecProtectorError, XSecProtectorResult};
 
-const KIND: &str = "system";
 const MAGIC: &[u8; 6] = b"XSecLP";
 const WINDOWS_MAGIC: &[u8; 6] = b"XSecSP";
 const MACOS_MAGIC: &[u8; 6] = b"XSecMP";
@@ -28,12 +27,7 @@ pub struct XSecSystemProtector {
 
 impl XSecSystemProtector {
     pub fn new(identity: impl Into<String>) -> XSecProtectorResult<Self> {
-        Ok(Self::from_identity(hash_identity(&identity.into())))
-    }
-
-    pub(crate) fn from_payload(payload: &[u8]) -> XSecProtectorResult<Self> {
-        let (identity, _) = parse_stored_payload(payload)?;
-        Ok(Self::from_identity(*identity))
+        Ok(Self::from_identity(hash_identity(&identity.into())?))
     }
 
     fn from_identity(identity: [u8; IDENTITY_SIZE]) -> Self {
@@ -109,10 +103,6 @@ impl XSecProtector for XSecSystemProtector {
         let key_id = parse_payload(payload, &self.identity)?;
         self.copy_key(key_id)
     }
-
-    async fn delete(&self) -> XSecProtectorResult<()> {
-        XSecSystemProtector::delete(self).await
-    }
 }
 
 fn parse_payload<'a>(
@@ -169,10 +159,13 @@ mod tests {
         let protector = XSecSystemProtector::new("test-account").unwrap();
         let key = SecretBox::new(Box::new([7; KEY_SIZE]));
         let payload = protector.wrap_key(&key).await.unwrap();
-        let restored = XSecSystemProtector::from_payload(&payload).unwrap();
+        let other = XSecSystemProtector::new("test-account").unwrap();
+        assert!(matches!(
+            other.unwrap_key(&payload).await,
+            Err(XSecProtectorError::KeyNotFound)
+        ));
 
         assert_eq!(payload.len(), PAYLOAD_SIZE);
-        assert_eq!(restored.identity, protector.identity);
         assert!(parse_payload(&payload, &protector.identity).is_ok());
         let key_id = parse_payload(&payload, &protector.identity).unwrap();
         assert_eq!(
@@ -219,7 +212,7 @@ mod tests {
         payload.extend_from_slice(&protector.identity);
         payload.extend_from_slice(&[3; KEY_ID_SIZE]);
 
-        let other_identity = hash_identity("another-account");
+        let other_identity = hash_identity("another-account").unwrap();
         assert!(matches!(
             parse_payload(&payload, &other_identity),
             Err(XSecProtectorError::KeyInvalidated)

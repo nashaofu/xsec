@@ -1,4 +1,6 @@
-use xsec::XSecSystemProtector;
+#[cfg(not(target_os = "linux"))]
+use crate::storage::password_protector;
+use xsec::{XSecError, XSecSystemProtector};
 
 use crate::{
     cli::{
@@ -6,7 +8,7 @@ use crate::{
         ProtectorKind, RemoveProtectorArgs,
     },
     error::{CliError, CliResult},
-    storage::{load_initialized_storage, password_protector, protector_names, unlock_with},
+    storage::{load_initialized_storage, protector_names, unlock_with},
 };
 
 pub(super) async fn execute(args: ProtectorArgs) -> CliResult<()> {
@@ -39,9 +41,14 @@ async fn add_system(args: AddSystemProtectorArgs) -> CliResult<()> {
         let password = password_protector(args.password, false)?;
         xsec.unlock(&password).await?;
 
-        let protector = XSecSystemProtector::new(args.identity);
+        let protector = XSecSystemProtector::new(args.identity)?;
         protector.check_availability().await?;
-        xsec.add_key_protector(&protector).await?;
+        if let Err(error) = xsec.add_key_protector_with_revoker(&protector).await {
+            if let XSecError::EnrollmentRollback { revocation, .. } = &error {
+                revocation.revoke().await?;
+            }
+            return Err(error.into());
+        }
         println!(
             "Added system protector to XSec storage at {}",
             args.storage.display()
@@ -57,6 +64,16 @@ async fn remove(args: RemoveProtectorArgs) -> CliResult<()> {
     if !configured.iter().any(|kind| kind == target) {
         return Err(CliError::ProtectorNotConfigured(target.to_owned()));
     }
+    if configured.len() == 1 {
+        return Err(XSecError::LastProtector.into());
+    }
+    if matches!(args.kind, ProtectorKind::Password) {
+        return Err(XSecError::ProtectorChangeRequiresKeyRotation.into());
+    }
+    let identity = args
+        .identity
+        .as_deref()
+        .ok_or(CliError::SystemIdentityRequired)?;
 
     let alternatives = configured
         .iter()
@@ -65,7 +82,6 @@ async fn remove(args: RemoveProtectorArgs) -> CliResult<()> {
     let unlock_kind = match args.unlock_with {
         Some(kind) => kind,
         None if alternatives.len() == 1 => ProtectorKind::from_kind(alternatives[0])?,
-        None if alternatives.is_empty() => args.kind,
         None => {
             return Err(CliError::UnlockProtectorSelectionRequired(
                 alternatives
@@ -82,8 +98,19 @@ async fn remove(args: RemoveProtectorArgs) -> CliResult<()> {
         ));
     }
 
-    unlock_with(&mut xsec, unlock_kind, args.password).await?;
-    xsec.remove_key_protector(target).await?;
+    unlock_with(
+        &mut xsec,
+        unlock_kind,
+        args.password,
+        matches!(unlock_kind, ProtectorKind::System).then_some(identity),
+    )
+    .await?;
+    let protector = XSecSystemProtector::new(identity)?;
+    let revocation = xsec.remove_key_protector(&protector).await?;
+    revocation
+        .revoke()
+        .await
+        .map_err(CliError::RevocationAfterRemoval)?;
     println!(
         "Removed {target} protector from XSec storage at {}",
         args.storage.display()
