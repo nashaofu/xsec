@@ -7,6 +7,15 @@
 use xsec::{XSec, XSecError, XSecStorage, XSecStorageError, XSecStorageResult};
 use xsec::{XSecProtector, XSecProtectorError, XSecProtectorResult};
 
+// The Windows handoff only depends on Tokio and can run without Windows Hello.
+mod enrollment {
+    include!("../src/protector/system/windows/enrollment.rs");
+
+    mod checks {
+        include!("system/windows_enrollment.rs");
+    }
+}
+
 // Exercise private helpers from the same source without test branches in the library.
 mod system {
     #[path = "../../src/protector/system/identity.rs"]

@@ -73,6 +73,12 @@ Deletion affects all copies using that key. To retire the entire store, call
 name has been reused. Never clean up an existing key on a duplicate error.
 After a failed write, delete only if this operation created the key and the
 write did not commit. Reload storage on `EnrollmentCommitUncertain`.
+If enrollment reports `EnrollmentRollbackFailed`, the newly created key may still
+occupy that identity. The error includes the enrollment and cleanup failures.
+Windows enrollment requires Tokio. If the caller drops the wrapping future,
+the task waits for any in-flight Windows Hello operation and then attempts to
+delete the credential it created. Keep the runtime alive for cleanup and
+coordinate retries for the same identity while cleanup is pending.
 
 **Breaking change.** Only `XSecMP` v3 on macOS and `XSecSP` v4 on Windows
 are accepted. Earlier system records return `XSecProtectorError::Unsupported`.

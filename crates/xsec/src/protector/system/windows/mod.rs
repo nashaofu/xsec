@@ -1,13 +1,16 @@
 mod crypto;
+mod enrollment;
 
 use self::crypto::{Challenge, Identity, SystemEnvelope, WindowsHelloPrf};
 use super::{KIND, hash_identity, key_name};
 use crate::{XSecProtector, XSecProtectorError, XSecProtectorResult};
-use secrecy::SecretBox;
+use secrecy::{ExposeSecret, SecretBox};
+use tokio::{runtime::Handle, sync::oneshot};
 use windows::{
     Security::{
         Credentials::{
-            KeyCredential, KeyCredentialCreationOption, KeyCredentialManager, KeyCredentialStatus,
+            KeyCredential, KeyCredentialCreationOption, KeyCredentialManager,
+            KeyCredentialRetrievalResult, KeyCredentialStatus,
         },
         Cryptography::CryptographicBuffer,
     },
@@ -17,6 +20,7 @@ use zeroize::Zeroize;
 
 const MAX_SIGNATURE_SIZE: usize = 16 * 1024;
 
+/// Windows credential enrollment requires a running Tokio runtime.
 pub struct XSecSystemProtector {
     identity: Identity,
     key_name: String,
@@ -56,7 +60,7 @@ impl XSecSystemProtector {
         }
     }
 
-    async fn create_credential(&self) -> XSecProtectorResult<KeyCredential> {
+    async fn create_credential(&self) -> XSecProtectorResult<KeyCredentialRetrievalResult> {
         require_hello().await?;
         let result = KeyCredentialManager::RequestCreateAsync(
             &HSTRING::from(self.key_name.as_str()),
@@ -66,7 +70,7 @@ impl XSecSystemProtector {
         .await
         .map_err(map_error)?;
         match result.Status().map_err(map_error)? {
-            KeyCredentialStatus::Success => result.Credential().map_err(map_error),
+            KeyCredentialStatus::Success => Ok(result),
             status => Err(map_credential_status(status)),
         }
     }
@@ -130,17 +134,44 @@ impl XSecProtector for XSecSystemProtector {
     }
 
     async fn wrap_key<'a>(&'a self, key: &'a SecretBox<[u8; 32]>) -> XSecProtectorResult<Vec<u8>> {
+        let runtime = Handle::try_current().map_err(|_| XSecProtectorError::Unavailable)?;
         let challenge = Challenge::random()?;
-        let credential = self.create_credential().await?;
-        let result = async {
-            let prf = Self::sign(&credential, challenge.as_bytes()).await?;
-            crypto::seal_key(key, &self.identity, &challenge, &prf)
-        }
-        .await;
-        if result.is_err() {
-            self.delete().await?;
-        }
-        result
+        let key = SecretBox::new(Box::new(*key.expose_secret()));
+        let protector = Self {
+            identity: self.identity,
+            key_name: self.key_name.clone(),
+        };
+        let (reply, result) = oneshot::channel();
+        // Keep ownership of any newly created credential until the caller
+        // accepts the payload, even if the caller drops its future.
+        runtime.spawn(async move {
+            if reply.is_closed() {
+                return;
+            }
+            let created = match protector.create_credential().await {
+                Ok(created) => created,
+                Err(error) => {
+                    // Creation did not succeed. A duplicate belongs to another enrollment.
+                    let _ = reply.send(Err(error));
+                    return;
+                }
+            };
+            let abandoned = reply.is_closed();
+            let wrap = async {
+                if abandoned {
+                    return Err(XSecProtectorError::AuthenticationCancelled);
+                }
+                let credential = created.Credential().map_err(map_error)?;
+                let prf = Self::sign(&credential, challenge.as_bytes()).await?;
+                crypto::seal_key(&key, &protector.identity, &challenge, &prf)
+            };
+            enrollment::finish(wrap, reply, protector.delete()).await;
+        });
+        let (payload, accepted) = result.await.map_err(|_| XSecProtectorError::Internal)??;
+        accepted
+            .send(())
+            .map_err(|_| XSecProtectorError::Internal)?;
+        Ok(payload)
     }
 
     async fn unwrap_key<'a>(

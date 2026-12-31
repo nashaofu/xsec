@@ -21,6 +21,7 @@ system-protector = [
   "dep:security-framework-sys",
   "dep:windows",
   "dep:windows-future",
+  "tokio/sync",
 ]
 
 [dependencies]

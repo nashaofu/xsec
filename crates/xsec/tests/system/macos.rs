@@ -367,3 +367,25 @@ async fn touch_id_rejects_duplicate_and_deletes_after_reopen() {
     assert_eq!(store.load().await.unwrap().unwrap(), saved);
     reopened.destroy().await.unwrap();
 }
+
+#[test]
+#[ignore = "requires configured Touch ID and access to the data protection keychain"]
+fn enrollment_rollback_deletes_only_the_created_key() {
+    let mut suffix = [0; 16];
+    getrandom::fill(&mut suffix).unwrap();
+    let identity = format!("xsec-macos-rollback-{suffix:x?}");
+    let name = key_name(&identity);
+    let other_name = key_name(&format!("{identity}-other"));
+
+    // Both guards also clean up on assertion failure.
+    let mut pending = PendingKey(Some(create_private_key(Some(&name)).unwrap()));
+    let mut other = PendingKey(Some(create_private_key(Some(&other_name)).unwrap()));
+
+    pending.rollback().unwrap();
+    assert!(matches!(
+        open_private_key(&name),
+        Err(XSecProtectorError::KeyNotFound)
+    ));
+    assert!(open_private_key(&other_name).is_ok());
+    other.rollback().unwrap();
+}

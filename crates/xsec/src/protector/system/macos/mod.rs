@@ -31,7 +31,7 @@ use security_framework_sys::{
         kSecAttrKeyClassPublic, kSecAttrKeySizeInBits, kSecAttrKeyType,
         kSecAttrKeyTypeECSECPrimeRandom, kSecAttrTokenID, kSecAttrTokenIDSecureEnclave, kSecClass,
         kSecClassKey, kSecMatchLimit, kSecPrivateKeyAttrs, kSecReturnRef,
-        kSecUseAuthenticationContext, kSecUseDataProtectionKeychain,
+        kSecUseAuthenticationContext, kSecUseDataProtectionKeychain, kSecValueRef,
     },
     key::{
         Algorithm, SecKeyCopyKeyExchangeResult, SecKeyCreateWithData, SecKeyIsAlgorithmSupported,
@@ -81,11 +81,29 @@ static KEY_CHANGES: Mutex<()> = Mutex::new(());
 
 // If wrapping fails or the receiver disappears, release only this new key.
 struct PendingKey(Option<SecKey>);
+impl PendingKey {
+    fn rollback(&mut self) -> XSecProtectorResult<()> {
+        let Some(key) = self.0.take() else {
+            return Ok(());
+        };
+        let query = CFMutableDictionary::from_CFType_pairs(&[
+            (unsafe { kSecValueRef }.to_void(), key.to_void()),
+            (
+                unsafe { kSecUseDataProtectionKeychain }.to_void(),
+                CFBoolean::true_value().to_void(),
+            ),
+        ]);
+        match unsafe { SecItemDelete(query.as_concrete_TypeRef()) } {
+            ERR_SEC_SUCCESS | ERR_SEC_ITEM_NOT_FOUND => Ok(()),
+            status => Err(map_status(status)),
+        }
+    }
+}
+
 impl Drop for PendingKey {
     fn drop(&mut self) {
-        if let Some(key) = self.0.take() {
-            let _ = key.delete();
-        }
+        // A dropped future has no receiver for cleanup errors.
+        let _ = self.rollback();
     }
 }
 
@@ -168,34 +186,45 @@ impl XSecProtector for XSecSystemProtector {
                 Err(error) => return Err(error),
             }
             let created = create_private_key(Some(&key_name))?;
-            let pending = PendingKey(Some(created.clone()));
+            let mut pending = PendingKey(Some(created.clone()));
             drop(guard);
-            let recipient_private_key = open_private_key(&key_name)?;
-            let recipient_public_key = recipient_private_key
-                .public_key()
-                .ok_or(XSecProtectorError::Internal)?;
-            let recipient_public_bytes = export_public_key(&recipient_public_key)?;
-            let created_public = created.public_key().ok_or(XSecProtectorError::Internal)?;
-            if export_public_key(&created_public)? != recipient_public_bytes {
-                return Err(XSecProtectorError::AlreadyExists);
+            let result = (|| {
+                let recipient_private_key = open_private_key(&key_name)?;
+                let recipient_public_key = recipient_private_key
+                    .public_key()
+                    .ok_or(XSecProtectorError::Internal)?;
+                let recipient_public_bytes = export_public_key(&recipient_public_key)?;
+                let created_public = created.public_key().ok_or(XSecProtectorError::Internal)?;
+                if export_public_key(&created_public)? != recipient_public_bytes {
+                    return Err(XSecProtectorError::AlreadyExists);
+                }
+                let recipient_key_hash: [u8; 32] = Sha256::digest(recipient_public_bytes).into();
+
+                let ephemeral_private_key = create_software_private_key()?;
+                let ephemeral_public_key = ephemeral_private_key
+                    .public_key()
+                    .ok_or(XSecProtectorError::Internal)?;
+                let ephemeral_public_bytes = export_public_key(&ephemeral_public_key)?;
+                let shared_secret = raw_ecdh(&recipient_private_key, &ephemeral_public_key)?;
+
+                crypto::seal_key(
+                    &key,
+                    &identity,
+                    &recipient_key_hash,
+                    &ephemeral_public_bytes,
+                    &shared_secret,
+                )
+            })();
+            match result {
+                Ok(payload) => Ok((payload, pending)),
+                Err(enrollment) => match pending.rollback() {
+                    Ok(()) => Err(enrollment),
+                    Err(rollback) => Err(XSecProtectorError::EnrollmentRollbackFailed {
+                        enrollment: Box::new(enrollment),
+                        rollback: Box::new(rollback),
+                    }),
+                },
             }
-            let recipient_key_hash: [u8; 32] = Sha256::digest(recipient_public_bytes).into();
-
-            let ephemeral_private_key = create_software_private_key()?;
-            let ephemeral_public_key = ephemeral_private_key
-                .public_key()
-                .ok_or(XSecProtectorError::Internal)?;
-            let ephemeral_public_bytes = export_public_key(&ephemeral_public_key)?;
-            let shared_secret = raw_ecdh(&recipient_private_key, &ephemeral_public_key)?;
-
-            let payload = crypto::seal_key(
-                &key,
-                &identity,
-                &recipient_key_hash,
-                &ephemeral_public_bytes,
-                &shared_secret,
-            )?;
-            Ok((payload, pending))
         })
         .await
         .map_err(|_| XSecProtectorError::Internal)??;

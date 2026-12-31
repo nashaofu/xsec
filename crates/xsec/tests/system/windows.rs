@@ -20,7 +20,8 @@ fn identity_is_not_exposed_in_credential_name() {
 async fn windows_hello_signature_is_stable_for_persistent_challenge() {
     let protector = XSecSystemProtector::new("xsec-manual-signature-stability-test").unwrap();
     protector.check_availability().await.unwrap();
-    let credential = protector.create_credential().await.unwrap();
+    let created = protector.create_credential().await.unwrap();
+    let credential = created.Credential().unwrap();
     let challenge = [11u8; 16];
     let first = XSecSystemProtector::sign(&credential, &challenge)
         .await

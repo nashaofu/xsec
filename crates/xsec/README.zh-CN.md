@@ -70,6 +70,10 @@ protector.delete().await?;
 名称被重新使用后不能重试旧的删除请求。重复注册失败时不要删除已有密钥。
 写入失败时，仅在确认密钥由本次操作创建且写入未生效后清理。
 遇到 `EnrollmentCommitUncertain` 时先重新加载存储确认结果。
+注册返回 `EnrollmentRollbackFailed` 时，本次创建的密钥可能仍占用该 identity。
+错误包含注册和清理失败的原因。
+Windows 注册需要 Tokio。调用方丢弃包装 Future 后，后台任务会等待正在进行的 Windows Hello
+操作结束，再尝试删除本次创建的凭据。清理期间应保持运行时存活，并协调同一 identity 的重试。
 
 **不兼容变更**。macOS 仅接受 `XSecMP` v3，Windows 仅接受 `XSecSP` v4。
 旧系统记录返回 `XSecProtectorError::Unsupported`，已有平台密钥不会自动迁移或删除。

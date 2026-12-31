@@ -30,6 +30,12 @@ pub enum XSecProtectorError {
     KeyInvalidated,
     #[error("key protector data is invalid")]
     InvalidData,
+    #[error("system key enrollment failed ({enrollment}) and rollback failed ({rollback})")]
+    EnrollmentRollbackFailed {
+        enrollment: Box<XSecProtectorError>,
+        #[source]
+        rollback: Box<XSecProtectorError>,
+    },
     #[error("key protector failed")]
     Internal,
 }
