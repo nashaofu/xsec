@@ -1,6 +1,6 @@
 mod crypto;
 
-use std::{ffi::c_void, ptr, sync::OnceLock, thread};
+use std::{ffi::c_void, ptr, sync::Mutex};
 
 use core_foundation::{
     base::{CFTypeRef, TCFType, ToVoid},
@@ -11,7 +11,6 @@ use core_foundation::{
     number::CFNumber,
     string::CFStringRef,
 };
-use futures_channel::oneshot;
 use objc2::{ClassType, msg_send, rc::Retained};
 use objc2_foundation::NSString;
 use objc2_local_authentication::{LAContext, LAPolicy};
@@ -24,7 +23,8 @@ use security_framework_sys::{
     access_control::{kSecAccessControlBiometryCurrentSet, kSecAccessControlPrivateKeyUsage},
     base::{
         SecKeyRef, errSecAuthFailed as ERR_SEC_AUTH_FAILED,
-        errSecItemNotFound as ERR_SEC_ITEM_NOT_FOUND, errSecSuccess as ERR_SEC_SUCCESS,
+        errSecDuplicateItem as ERR_SEC_DUPLICATE, errSecItemNotFound as ERR_SEC_ITEM_NOT_FOUND,
+        errSecSuccess as ERR_SEC_SUCCESS,
     },
     item::{
         kSecAttrAccessControl, kSecAttrIsPermanent, kSecAttrKeyClass, kSecAttrKeyClassPrivate,
@@ -40,13 +40,13 @@ use security_framework_sys::{
     keychain_item::{SecItemCopyMatching, SecItemDelete},
 };
 use sha2::{Digest, Sha256};
+use tokio::task::spawn_blocking;
 use zeroize::Zeroizing;
 
-use self::crypto::{Identity, MacosEnvelope, PublicKey, ResourceId, SharedSecret};
-use super::{KIND, hash_identity};
+use self::crypto::{Identity, MacosEnvelope, PublicKey, SharedSecret};
+use super::{KIND, hash_identity, key_name};
 use crate::{XSecProtector, XSecProtectorError, XSecProtectorResult};
 
-const KEY_PREFIX: &str = "xsec-system-";
 const AUTHENTICATION_REASON: &str = "Unlock encrypted data";
 const KEY_SIZE: usize = 32;
 const PUBLIC_KEY_SIZE: usize = 65;
@@ -75,45 +75,39 @@ unsafe extern "C" {
     static kSecMatchLimitOne: CFStringRef;
 }
 
-fn key_tag(identity: &Identity, resource: Option<&ResourceId>) -> Vec<u8> {
-    match resource {
-        Some(id) => format!("{KEY_PREFIX}macos-v2-{}", hex(id)),
-        None => format!("{KEY_PREFIX}{}", hex(identity)),
-    }
-    .into_bytes()
-}
-
-fn new_resource_id() -> XSecProtectorResult<ResourceId> {
-    let mut id = [0; 16];
-    getrandom::fill(&mut id).map_err(|_| XSecProtectorError::Internal)?;
-    Ok(id)
-}
+// Keychain tags are search attributes, not unique constraints. Serialize
+// check/create and deletion here. Other processes must coordinate by identity.
+static KEY_CHANGES: Mutex<()> = Mutex::new(());
 
 // If wrapping fails or the receiver disappears, release only this new key.
-struct PendingKey(Option<Vec<u8>>);
+struct PendingKey(Option<SecKey>);
 impl Drop for PendingKey {
     fn drop(&mut self) {
-        if let Some(tag) = self.0.take() {
-            let _ = delete_keys(&tag);
+        if let Some(key) = self.0.take() {
+            let _ = key.delete();
         }
     }
 }
 
+/// Run asynchronous operations inside a Tokio runtime. Keychain and Secure
+/// Enclave calls execute on its blocking thread pool.
 pub struct XSecSystemProtector {
     identity: Identity,
-    enrolled_id: OnceLock<ResourceId>,
+    key_name: String,
 }
 
 impl XSecSystemProtector {
     pub fn new(identity: impl Into<String>) -> XSecProtectorResult<Self> {
+        let identity = identity.into();
+        let identity_hash = hash_identity(&identity)?;
         Ok(Self {
-            identity: hash_identity(&identity.into())?,
-            enrolled_id: OnceLock::new(),
+            identity: identity_hash,
+            key_name: key_name(&identity),
         })
     }
 
     pub async fn check_availability(&self) -> XSecProtectorResult<()> {
-        run_blocking(|| {
+        spawn_blocking(|| {
             let context = authentication_context();
             unsafe {
                 context.canEvaluatePolicy_error(LAPolicy::DeviceOwnerAuthenticationWithBiometrics)
@@ -133,20 +127,21 @@ impl XSecSystemProtector {
             Ok(())
         })
         .await
+        .map_err(|_| XSecProtectorError::Internal)?
     }
 
-    /// Delete the key enrolled by this instance.
+    /// Delete the current key named by this identity, even after restart.
+    /// Serialize changes to this name, including across processes.
     pub async fn delete(&self) -> XSecProtectorResult<()> {
-        let id = self
-            .enrolled_id
-            .get()
-            .ok_or(XSecProtectorError::KeyNotFound)?;
-        let tag = key_tag(&self.identity, Some(id));
-        #[cfg(test)]
-        if let Some(result) = tests::record_deletion(&tag) {
-            return result;
-        }
-        run_blocking(move || delete_keys(&tag)).await
+        let key_name = self.key_name.clone();
+        spawn_blocking(move || {
+            let _guard = KEY_CHANGES
+                .lock()
+                .map_err(|_| XSecProtectorError::Internal)?;
+            delete_keys(&key_name)
+        })
+        .await
+        .map_err(|_| XSecProtectorError::Internal)?
     }
 }
 
@@ -160,22 +155,30 @@ impl XSecProtector for XSecSystemProtector {
         key: &'a SecretBox<[u8; KEY_SIZE]>,
     ) -> XSecProtectorResult<Vec<u8>> {
         let identity = self.identity;
-        if self.enrolled_id.get().is_some() {
-            return Err(XSecProtectorError::Incompatible);
-        }
-        let id = new_resource_id()?;
-        let tag = key_tag(&identity, Some(&id));
+        let key_name = self.key_name.clone();
         let key = SecretBox::new(Box::new(*key.expose_secret()));
 
-        let (payload, mut pending) = run_blocking(move || {
-            let created = create_private_key(Some(&tag))?;
-            let pending = PendingKey(Some(tag.clone()));
-            drop(created);
-            let recipient_private_key = open_private_key(&tag)?;
+        let (payload, mut pending) = spawn_blocking(move || {
+            let guard = KEY_CHANGES
+                .lock()
+                .map_err(|_| XSecProtectorError::Internal)?;
+            match open_private_key(&key_name) {
+                Ok(_) => return Err(XSecProtectorError::AlreadyExists),
+                Err(XSecProtectorError::KeyNotFound) => (),
+                Err(error) => return Err(error),
+            }
+            let created = create_private_key(Some(&key_name))?;
+            let pending = PendingKey(Some(created.clone()));
+            drop(guard);
+            let recipient_private_key = open_private_key(&key_name)?;
             let recipient_public_key = recipient_private_key
                 .public_key()
                 .ok_or(XSecProtectorError::Internal)?;
             let recipient_public_bytes = export_public_key(&recipient_public_key)?;
+            let created_public = created.public_key().ok_or(XSecProtectorError::Internal)?;
+            if export_public_key(&created_public)? != recipient_public_bytes {
+                return Err(XSecProtectorError::AlreadyExists);
+            }
             let recipient_key_hash: [u8; 32] = Sha256::digest(recipient_public_bytes).into();
 
             let ephemeral_private_key = create_software_private_key()?;
@@ -188,17 +191,14 @@ impl XSecProtector for XSecSystemProtector {
             let payload = crypto::seal_key(
                 &key,
                 &identity,
-                &id,
                 &recipient_key_hash,
                 &ephemeral_public_bytes,
                 &shared_secret,
             )?;
             Ok((payload, pending))
         })
-        .await?;
-        self.enrolled_id
-            .set(id)
-            .map_err(|_| XSecProtectorError::Incompatible)?;
+        .await
+        .map_err(|_| XSecProtectorError::Internal)??;
         pending.0 = None;
         Ok(payload)
     }
@@ -208,18 +208,14 @@ impl XSecProtector for XSecSystemProtector {
         payload: &'a [u8],
     ) -> XSecProtectorResult<SecretBox<[u8; KEY_SIZE]>> {
         let envelope = MacosEnvelope::parse(payload, &self.identity)?;
-        #[cfg(test)]
-        if tests::using_fixture_key() {
-            return envelope.open(&zeroize::Zeroizing::new([1; 32]));
-        }
-        let key_tag = key_tag(&self.identity, envelope.resource_id());
+        let key_name = self.key_name.clone();
         let recipient_key_hash = *envelope.recipient_key_hash();
         let ephemeral_public_key = *envelope.ephemeral_public_key();
         let payload = payload.to_vec();
         let identity = self.identity;
 
-        run_blocking(move || {
-            let private_key = match open_private_key(&key_tag) {
+        spawn_blocking(move || {
+            let private_key = match open_private_key(&key_name) {
                 Err(XSecProtectorError::KeyNotFound) => {
                     return Err(XSecProtectorError::KeyInvalidated);
                 }
@@ -238,16 +234,17 @@ impl XSecProtector for XSecSystemProtector {
             MacosEnvelope::parse(&payload, &identity)?.open(&shared_secret)
         })
         .await
+        .map_err(|_| XSecProtectorError::Internal)?
     }
 }
 
-fn create_private_key(key_tag: Option<&[u8]>) -> XSecProtectorResult<SecKey> {
+fn create_private_key(key_name: Option<&str>) -> XSecProtectorResult<SecKey> {
     let access_control = SecAccessControl::create_with_protection(
         Some(ProtectionMode::AccessibleWhenPasscodeSetThisDeviceOnly),
         kSecAccessControlPrivateKeyUsage | kSecAccessControlBiometryCurrentSet,
     )
     .map_err(map_security_error)?;
-    let permanent = CFBoolean::from(key_tag.is_some());
+    let permanent = CFBoolean::from(key_name.is_some());
     let mut private_attributes = CFMutableDictionary::from_CFType_pairs(&[
         (
             unsafe { kSecAttrIsPermanent }.to_void(),
@@ -258,9 +255,11 @@ fn create_private_key(key_tag: Option<&[u8]>) -> XSecProtectorResult<SecKey> {
             access_control.to_void(),
         ),
     ]);
-    let tag = key_tag.map(CFData::from_buffer);
-    if let Some(tag) = &tag {
-        private_attributes.add(&unsafe { kSecAttrApplicationTag }.to_void(), &tag.to_void());
+    if let Some(key_name_data) = key_name.map(|name| CFData::from_buffer(name.as_bytes())) {
+        private_attributes.add(
+            &unsafe { kSecAttrApplicationTag }.to_void(),
+            &key_name_data.to_void(),
+        );
     }
 
     let key_size = CFNumber::from(256);
@@ -308,8 +307,8 @@ fn create_software_private_key() -> XSecProtectorResult<SecKey> {
     SecKey::generate(attributes.to_immutable()).map_err(map_cf_error)
 }
 
-fn open_private_key(key_tag: &[u8]) -> XSecProtectorResult<SecKey> {
-    let tag = CFData::from_buffer(key_tag);
+fn open_private_key(key_name: &str) -> XSecProtectorResult<SecKey> {
+    let key_name_data = CFData::from_buffer(key_name.as_bytes());
     let key_size = CFNumber::from(256);
     let mut query = CFMutableDictionary::from_CFType_pairs(&[
         (
@@ -332,7 +331,10 @@ fn open_private_key(key_tag: &[u8]) -> XSecProtectorResult<SecKey> {
             unsafe { kSecAttrTokenID }.to_void(),
             unsafe { kSecAttrTokenIDSecureEnclave }.to_void(),
         ),
-        (unsafe { kSecAttrApplicationTag }.to_void(), tag.to_void()),
+        (
+            unsafe { kSecAttrApplicationTag }.to_void(),
+            key_name_data.to_void(),
+        ),
         (
             unsafe { kSecUseDataProtectionKeychain }.to_void(),
             CFBoolean::true_value().to_void(),
@@ -369,8 +371,8 @@ fn authentication_context() -> Retained<LAContext> {
     unsafe { msg_send![LAContext::class(), new] }
 }
 
-fn delete_keys(key_tag: &[u8]) -> XSecProtectorResult<()> {
-    let tag = CFData::from_buffer(key_tag);
+fn delete_keys(key_name: &str) -> XSecProtectorResult<()> {
+    let key_name_data = CFData::from_buffer(key_name.as_bytes());
     let key_size = CFNumber::from(256);
     let query = CFMutableDictionary::from_CFType_pairs(&[
         (
@@ -393,7 +395,10 @@ fn delete_keys(key_tag: &[u8]) -> XSecProtectorResult<()> {
             unsafe { kSecAttrTokenID }.to_void(),
             unsafe { kSecAttrTokenIDSecureEnclave }.to_void(),
         ),
-        (unsafe { kSecAttrApplicationTag }.to_void(), tag.to_void()),
+        (
+            unsafe { kSecAttrApplicationTag }.to_void(),
+            key_name_data.to_void(),
+        ),
         (
             unsafe { kSecUseDataProtectionKeychain }.to_void(),
             CFBoolean::true_value().to_void(),
@@ -493,21 +498,6 @@ fn raw_ecdh(private_key: &SecKey, public_key: &SecKey) -> XSecProtectorResult<Sh
     Ok(shared_secret)
 }
 
-async fn run_blocking<T, F>(operation: F) -> XSecProtectorResult<T>
-where
-    T: Send + 'static,
-    F: FnOnce() -> XSecProtectorResult<T> + Send + 'static,
-{
-    let (sender, receiver) = oneshot::channel();
-    thread::Builder::new()
-        .name("xsec-macos-system-protector".to_owned())
-        .spawn(move || {
-            let _ = sender.send(operation());
-        })
-        .map_err(map_protector_error)?;
-    receiver.await.map_err(|_| XSecProtectorError::Internal)?
-}
-
 fn take_cf_error(error: CFErrorRef) -> XSecProtectorError {
     if error.is_null() {
         XSecProtectorError::Internal
@@ -551,6 +541,7 @@ fn map_status(status: i32) -> XSecProtectorError {
     match status {
         ERR_SEC_USER_CANCELED => XSecProtectorError::AuthenticationCancelled,
         ERR_SEC_AUTH_FAILED => XSecProtectorError::AuthenticationFailed,
+        ERR_SEC_DUPLICATE => XSecProtectorError::AlreadyExists,
         ERR_SEC_ITEM_NOT_FOUND => XSecProtectorError::KeyNotFound,
         ERR_SEC_INTERACTION_NOT_ALLOWED => XSecProtectorError::UserVerificationRequired,
         ERR_SEC_MISSING_ENTITLEMENT => XSecProtectorError::AccessDenied,
@@ -558,22 +549,3 @@ fn map_status(status: i32) -> XSecProtectorError {
         _ => XSecProtectorError::Internal,
     }
 }
-
-fn map_protector_error(
-    _error: impl std::error::Error + Send + Sync + 'static,
-) -> XSecProtectorError {
-    XSecProtectorError::Internal
-}
-
-fn hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut result = String::with_capacity(bytes.len() * 2);
-    for &byte in bytes {
-        result.push(DIGITS[(byte >> 4) as usize] as char);
-        result.push(DIGITS[(byte & 15) as usize] as char);
-    }
-    result
-}
-
-#[cfg(test)]
-mod tests;

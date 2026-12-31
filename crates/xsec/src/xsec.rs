@@ -241,7 +241,8 @@ impl<S: XSecStorage> XSec<S> {
         Err(XSecError::ProtectorChangeRequiresKeyRotation)
     }
     /// Verify the record with the supplied protector and commit its removal. Only after
-    /// success should the caller delete the resource using the same protector.
+    /// success should the caller clean up the corresponding external resource.
+    /// Named system deletion does not target legacy random IDs.
     pub async fn remove_key_protector<P: XSecProtector>(
         &mut self,
         protector: &P,
@@ -268,7 +269,7 @@ impl<S: XSecStorage> XSec<S> {
     }
 
     /// Delete stored metadata and release the DEK. The caller separately
-    /// deletes any external keys using the original protector instances.
+    /// deletes any external keys according to the platform naming rules.
     pub async fn destroy(&mut self) -> XSecResult<()> {
         let storage = match &self.state {
             State::Empty => return Err(XSecError::StorageNotLoaded),

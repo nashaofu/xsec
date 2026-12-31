@@ -67,7 +67,7 @@ System protector 不得：
 - 密码保护器和 Linux 进程内保护器无需 `delete()`。
 - `delete()` 必须幂等；
 - 平台资源已经不存在时视为成功；
-- `delete()` 不得删除其他 protector 实例的资源；
+- `delete()` 按 identity 删除当前具名密钥，不能用于清理旧随机资源；
 - `delete()` 完成后清零当前实例持有的敏感内存。
 
 ## 4. 资源生命周期
@@ -77,7 +77,7 @@ System protector 不得：
 删除顺序：
 
 ```text
-从旧 payload 恢复旧 XSecSystemProtector
+使用原 identity 构造旧 XSecSystemProtector
 → 生成不含旧 record 的新 metadata
 → 原子保存新 metadata
 → 更新内存 metadata
@@ -102,7 +102,7 @@ System protector 不得：
 不修改 `replace_key_protector()` 的公共签名。内部支持替换时：
 
 ```text
-从旧 payload 恢复旧 system protector
+使用原 identity 构造旧 system protector
 → 新 system protector 创建独立平台资源
 → 新 protector 包装当前 DEK
 → 原子保存新 metadata
@@ -124,28 +124,15 @@ System protector 不得：
 - 不回滚 metadata；
 - 返回 `ResourceCleanupFailed` 或将清理记录为可重试操作。
 
-普通 password protector 和没有外部资源的 protector 使用默认 `delete()`。
+密码保护器无需清理平台资源。
 
-## 5. 独立平台资源 ID
+## 5. 按 identity 定位平台密钥
 
-每个 system protector 平台资源使用独立随机 ID：
-
-```text
-protector_id = random 128 or 256 bits
-```
-
-平台资源名称使用固定 XSec 命名空间、平台标识和 `protector_id`。规则：
-
-- `protector_id` 在首次 `wrap_key()` 时生成；
-- `protector_id` 写入 payload；
-- `from_payload()` 恢复该 ID；
-- `unwrap_key()` 只能使用 payload 指定的资源；
-- `delete()` 只能删除该 ID 对应的资源；
-- 相同 identity 创建的两个 system protector 不得共享平台密钥；
-- `identity_hash` 继续用于命名空间和错配检测，但不能单独作为平台资源 ID；
-- `protector_id` 不是秘密，但必须受到 payload 完整性保护。
-
-这可以避免替换时新旧 protector 引用同一个平台资源，导致删除旧资源时误删新资源。
+macOS 与 Windows 的 `new(identity)` 计算完整的 32 字节 identity hash。
+独立存储使用不同 identity，重复注册返回 `AlreadyExists`，不覆盖已有密钥。
+同一 identity 的变更由调用方跨进程串行执行。替换时使用新名称。
+macOS 仅接受 XSecMP v3，Windows 仅接受 XSecSP v4。旧版本返回 Unsupported。
+`delete()` 只针对当前同名资源，不能用于清理旧记录，也不能在名称复用后重试。
 
 ## 6. Payload 格式
 
@@ -155,7 +142,6 @@ protector_id = random 128 or 256 bits
 magic
 format_version
 platform
-protector_id
 identity_hash
 algorithm
 authentication_policy
@@ -171,7 +157,7 @@ authentication_tag
 - 每次包装使用新 nonce；
 - HKDF 使用独立随机 salt；
 - header 作为 AEAD AAD；
-- 修改版本、平台、资源 ID、identity、算法或认证策略后必须无法解包；
+- 修改版本、平台、identity、算法或认证策略后必须无法解包；
 - Windows、macOS 和 Linux payload 不能跨平台解析；
 - 其他平台 payload 返回 `Incompatible`；
 - 不支持版本返回 `Unsupported`；
@@ -208,20 +194,18 @@ Windows Hello credential
 
 ### 7.2 Windows 资源命名
 
-credential 名称改为基于独立资源 ID：
+credential 名称在构造时缓存，使用原始 identity 的 UTF-8 字节的 SHA-256 摘要。
 
 ```text
-credential_name = "xsec-system-" + hex(protector_id)
+key_name = "xsec:system-protector-" + hex(sha256(identity_utf8))
 ```
 
-identity hash 写入 envelope 并参与 AAD，但不再作为唯一 credential 名称。
-`from_payload()` 恢复 identity hash、protector ID、credential 名称、persistent
-challenge 及其他 envelope 字段。
+identity hash 写入 envelope 并参与 AAD。解锁前检查其与调用方的 identity 是否匹配。
 
 ### 7.3 Windows 包装
 
 ```text
-生成 protector ID
+计算完整的 identity hash
 → 创建对应 KeyCredential
 → 生成随机 persistent challenge
 → RequestSignAsync(challenge)
@@ -240,7 +224,6 @@ xsec
 windows
 system-protector
 format-version
-protector-id
 identity-hash
 ```
 
@@ -251,7 +234,7 @@ credential。
 
 ```text
 解析并验证 payload
-→ 使用 protector ID 打开 credential
+→ 使用缓存的 key_name 打开 credential
 → RequestSignAsync(stored challenge)
 → SHA-256 + HKDF 派生 KEK
 → AEAD 解包 DEK
@@ -270,9 +253,8 @@ credential。
 
 ### 7.5 Windows 删除
 
-`delete()` 使用 protector ID 定位 KeyCredential，然后调用
-`KeyCredentialManager::DeleteAsync`。`NotFound` 视为成功。不得根据调用方重新提供的
-identity 删除资源。
+`delete()` 使用缓存的 key_name 定位 KeyCredential，然后调用
+`KeyCredentialManager::DeleteAsync`。`NotFound` 视为成功。相同 identity 的新实例可以清理当前具名凭据。
 
 ### 7.6 Windows 安全边界
 
@@ -295,7 +277,7 @@ identity 删除资源。
 6. 不执行 `RequestSignAsync` 无法构造有效 KEK；
 7. 用户取消后不能解包；
 8. 删除 credential 后不能解包；
-9. 相同 identity 的两个 protector 使用不同 credential；
+9. 相同 identity 的两个 protector 定位同一 credential；
 10. 删除其中一个不影响另一个；
 11. 未授权应用能否打开 credential 需要独立验证。
 
@@ -321,13 +303,14 @@ Secure Enclave 永久私钥
 
 ### 8.2 macOS 资源命名
 
-key tag 改为从独立 protector ID 派生。identity hash 继续写入 payload 并参与完整性
-认证，但不作为唯一 key tag。
+macOS 的 `key_name` 为 `xsec:system-protector-` 加原始 identity 的 UTF-8 字节的 SHA-256 摘要，
+摘要采用小写十六进制。Keychain 通过 `kSecAttrApplicationTag` 接收这个名称。
+封装中的 identity hash 仍使用原有计算规则。
 
 ### 8.3 macOS 包装
 
 ```text
-生成 protector ID
+计算完整的 identity hash
 → 创建 Secure Enclave 私钥
 → 设置 biometryCurrentSet 和 privateKeyUsage
 → 生成临时对端密钥
@@ -345,7 +328,7 @@ Secure Enclave 不可用时返回明确错误，不得创建软件永久私钥�
 
 ```text
 解析 payload
-→ 使用 protector ID 定位 Secure Enclave 私钥
+→ 使用缓存的 key_name 定位 Secure Enclave 私钥
 → 验证公钥摘要
 → 通过 SecAccessControl 触发生物识别
 → ECDH
@@ -364,13 +347,12 @@ Secure Enclave 不可用时返回明确错误，不得创建软件永久私钥�
 
 ### 8.5 macOS 删除与应用身份
 
-`delete()` 使用 payload 恢复的 protector ID 生成 key tag 并执行 `SecItemDelete`。
-`item not found` 视为成功，只能删除当前 protector ID 对应的私钥。
+`delete()` 使用缓存的 key_name 执行 `SecItemDelete`。
+`item not found` 视为成功，只能删除当前 identity 对应的私钥。
 
 必须区分：
 
 - XSec identity：业务命名空间；
-- protector ID：平台资源唯一标识；
 - 应用身份：由代码签名、entitlement 和 Keychain access group 强制。
 
 真实设备验证：
@@ -466,7 +448,7 @@ System protector 应正确区分：
 - `AuthenticationCancelled`：用户取消；
 - `AuthenticationFailed`：验证失败；
 - `KeyNotFound`：平台资源或 Linux session key 不存在；
-- `KeyInvalidated`：资源 ID、公钥或认证策略不再匹配；
+- `KeyInvalidated`：identity、公钥或认证策略不再匹配；
 - `Incompatible`：payload 属于其他平台；
 - `InvalidData`：payload 格式错误或被破坏；
 - `ResourceCleanupFailed`：metadata 已提交，但旧资源清理失败；
@@ -479,11 +461,11 @@ System protector 应正确区分：
 
 ### 11.1 共同测试
 
-1. 相同 identity 的两个 system protector 使用不同 protector ID；
-2. 两个 protector 的平台资源互不影响；
+1. macOS 和 Windows 上相同 identity 定位同一平台密钥；
+2. 不同 identity 的平台资源互不影响；
 3. 删除其中一个不影响另一个；
 4. 重复 `delete()` 成功；
-5. 错误 identity 或 protector ID 不能解包；
+5. 错误 identity 不能解包；
 6. payload 篡改不能解包；
 7. 不同平台 payload 返回 `Incompatible`；
 8. 不支持版本返回 `Unsupported`；
@@ -505,7 +487,7 @@ System protector 应正确区分：
 ### 11.3 macOS 测试
 
 1. 私钥缺失时不自动创建；
-2. 错误公钥摘要和资源 ID 不能解包；
+2. 错误公钥摘要或 identity 不能解包；
 3. Secure Enclave 失败时不回退软件私钥；
 4. 生物密钥失效正确映射；
 5. 删除旧私钥不影响新 protector；
@@ -548,8 +530,7 @@ System protector 应正确区分：
 - macOS 使用 Secure Enclave、`biometryCurrentSet` 和 ECDH；
 - Linux 只是 session-only 安全内存 protector；
 - Linux 不提供用户在场、持久化、用户隔离或应用身份隔离；
-- `identity_hash` 只用于命名空间和错配检测；
-- `protector_id` 用于唯一定位平台资源；
+- `identity_hash` 用于资源命名和错配检测；
 - `delete()` 用于清理 protector 持有的平台或会话资源；
 - 编译和单元测试不能证明真实生物识别或设备安全边界。
 

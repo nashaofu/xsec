@@ -22,6 +22,8 @@ pub enum XSecProtectorError {
     AuthenticationCancelled,
     #[error("user verification is required")]
     UserVerificationRequired,
+    #[error("a system key already exists for this identity")]
+    AlreadyExists,
     #[error("protector key was not found")]
     KeyNotFound,
     #[error("protector key was invalidated")]

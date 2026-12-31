@@ -38,8 +38,12 @@ XSec 是一个跨平台数据加密库。它生成并管理数据加密密钥（
 
 ### 系统保护器的注册和清理
 
-macOS 每次注册都会创建独立的 Secure Enclave 密钥。`XSecMP` v2 封装对随机的
-128 位资源 ID 进行认证。identity 最多为 4096 个 UTF-8 字节，仅用于业务标识。
+macOS 和 Windows 上，每个独立存储应使用不同的 identity（最多 4096 个 UTF-8 字节）。
+平台密钥名称以 `xsec:system-protector-` 开头，后面拼接原始 identity 的 UTF-8 字节的
+SHA-256 摘要，采用小写十六进制表示。
+同名密钥已存在时返回
+`XSecProtectorError::AlreadyExists`。调用方应确保同一 identity 的注册和删除跨进程串行执行。
+macOS 系统保护器的异步操作需要在 Tokio 运行时内执行。
 应用隔离由代码签名、entitlement 和钥匙串访问组决定。请在已配置 Touch ID 的设备上验证
 签名应用的权限。注册和解锁使用 `biometryCurrentSet`，增删指纹会导致旧密钥失效，
 建议保留独立的恢复保护器。
@@ -53,8 +57,8 @@ xsec.unlock(&protector).await?;
 ```
 
 Linux 只能使用原先的进程内保护器。
-只有 macOS 和 Windows 系统保护器提供固有方法 `delete()`。请保留注册时的实例用于清理。
-新实例在解锁或移除记录后不会绑定到原密钥。
+macOS 和 Windows 上，相同 identity 的新实例可以在重启后删除当前同名密钥。
+对于新注册的具名密钥，保留其他恢复保护器并先移除记录，再删除密钥。
 
 ```rust
 xsec.remove_key_protector(&protector).await?;
@@ -62,13 +66,14 @@ xsec.remove_key_protector(&protector).await?;
 protector.delete().await?;
 ```
 
-删除失败时可用同一个保护器重试。删除密钥会影响引用它的所有备份。
-注册失败时由调用方管理本次新建的资源。确认写入未生效后才能删除新密钥。
-遇到 `EnrollmentCommitUncertain` 时先重新加载存储确认结果。变更期间应独占存储。
+删除密钥会影响引用它的所有备份。销毁整个存储时，先调用 `xsec.destroy().await?` 再删除密钥。
+名称被重新使用后不能重试旧的删除请求。重复注册失败时不要删除已有密钥。
+写入失败时，仅在确认密钥由本次操作创建且写入未生效后清理。
+遇到 `EnrollmentCommitUncertain` 时先重新加载存储确认结果。
 
-需要先删除存储时，先调用 `xsec.destroy().await?`，再用注册时的实例删除密钥。
-macOS v1 的共享密钥会保留。迁移时请先在新存储中
-重新加密数据，再停用旧存储。旧客户端无法通过 v2 系统保护器解锁。业务密文和密码格式保持不变。
+**不兼容变更**。macOS 仅接受 `XSecMP` v3，Windows 仅接受 `XSecSP` v4。
+旧系统记录返回 `XSecProtectorError::Unsupported`，已有平台密钥不会自动迁移或删除。
+如果只有系统保护器能解锁，请先用旧版迁移数据再升级。业务密文和密码格式保持不变。
 
 ## 快速开始
 

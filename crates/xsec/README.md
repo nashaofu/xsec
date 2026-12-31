@@ -38,10 +38,13 @@ runtime evidence.
 
 ### System enrollment and cleanup
 
-On macOS each enrollment creates a separate Secure Enclave key. The `XSecMP`
-v2 envelope authenticates a random 128-bit resource ID. The identity is limited
-to 4096 UTF-8 bytes. It is a logical name, independent of the signing identity
-and Keychain access group. Configure Touch ID and test the signed app with
+On macOS and Windows, choose a unique identity per independent store (up to
+4096 UTF-8 bytes). The platform key name starts with `xsec:system-protector-`.
+Both platforms append the lowercase hexadecimal SHA-256 digest of the original
+UTF-8 identity. Reusing an occupied name returns `XSecProtectorError::AlreadyExists`.
+Serialize registration and deletion for each identity across processes. The name is independent of the signing identity
+and Keychain access group. On macOS, run system protector operations inside a Tokio
+runtime. Configure Touch ID and test the signed app with
 its data protection Keychain entitlements. Both enrollment and unlock use
 `biometryCurrentSet`. Changing the enrolled fingerprints invalidates access.
 Keep an independent recovery protector.
@@ -55,9 +58,9 @@ xsec.unlock(&protector).await?;
 ```
 
 Linux requires the original live protector.
-Only the macOS and Windows system protectors provide `delete()` as an inherent
-method. Keep the original enrollment instance for cleanup. Unlocking or
-removing a record with a new instance does not bind it to the enrolled key.
+On macOS and Windows, any instance constructed with the same identity can
+delete the current named key, including after restart. For new named records
+with another recovery protector, remove the record before deleting the key.
 
 ```rust
 xsec.remove_key_protector(&protector).await?;
@@ -65,16 +68,16 @@ xsec.remove_key_protector(&protector).await?;
 protector.delete().await?;
 ```
 
-Keep the instance to retry failed deletion. Deletion affects all copies using
-that key. If registration fails, the caller manages any newly created
-resource. Only delete it after confirming that the write did not take effect.
-On `EnrollmentCommitUncertain`, reload storage before deciding how to proceed.
-Use exclusive storage access during changes.
+Deletion affects all copies using that key. To retire the entire store, call
+`xsec.destroy().await?` before deleting its key. Never retry deletion after the
+name has been reused. Never clean up an existing key on a duplicate error.
+After a failed write, delete only if this operation created the key and the
+write did not commit. Reload storage on `EnrollmentCommitUncertain`.
 
-To delete storage first, call `xsec.destroy().await?` before deleting the key
-with the original enrollment instance. Shared macOS v1 keys remain in place.
-To migrate, create fresh storage and re-encrypt the data
-before retiring the old storage. Older clients cannot unlock v2 system records.
+**Breaking change.** Only `XSecMP` v3 on macOS and `XSecSP` v4 on Windows
+are accepted. Earlier system records return `XSecProtectorError::Unsupported`.
+Existing platform keys are neither migrated nor deleted. If the system key
+is your only unlock method, migrate using the previous release before upgrading.
 The data ciphertext and password formats are unchanged.
 
 ## Quick start

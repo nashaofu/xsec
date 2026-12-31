@@ -1,9 +1,11 @@
-use sha2::{Digest, Sha256};
+mod identity;
 
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 use crate::{XSecProtectorError, XSecProtectorResult};
 
-const KIND: &str = "system";
-const MAX_IDENTITY_SIZE: usize = 4096;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use identity::key_name;
+use identity::{KIND, hash_identity};
 
 #[cfg(target_os = "windows")]
 mod windows;
@@ -22,17 +24,6 @@ mod macos;
 
 #[cfg(target_os = "macos")]
 pub use macos::XSecSystemProtector;
-
-fn hash_identity(identity: &str) -> XSecProtectorResult<[u8; 32]> {
-    if identity.len() > MAX_IDENTITY_SIZE {
-        return Err(XSecProtectorError::InvalidData);
-    }
-    let mut hash = Sha256::new();
-    hash.update(b"xsec:system-protector");
-    hash.update((identity.len() as u32).to_be_bytes());
-    hash.update(identity.as_bytes());
-    Ok(hash.finalize().into())
-}
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 pub struct XSecSystemProtector {
