@@ -1,4 +1,10 @@
-use std::sync::{Mutex, MutexGuard};
+use std::{
+    future::{Future, ready},
+    pin::Pin,
+    sync::{Mutex, MutexGuard},
+};
+
+use crate::protector::{XSecEnrollment, XSecEnrollmentResource};
 
 use secrecy::{ExposeSecret, SecretBox};
 use secure_types::SecureArray;
@@ -64,6 +70,41 @@ impl XSecSystemProtector {
     }
 }
 
+struct PendingKey<'a> {
+    protector: &'a XSecSystemProtector,
+    key_id: [u8; KEY_ID_SIZE],
+    pending: bool,
+}
+
+impl PendingKey<'_> {
+    fn clear(&mut self) -> XSecProtectorResult<()> {
+        if self.pending {
+            let mut slot = self.protector.key()?;
+            if slot.as_ref().is_some_and(|key| key.id == self.key_id) {
+                *slot = None;
+            }
+            self.pending = false;
+        }
+        Ok(())
+    }
+}
+
+impl XSecEnrollmentResource for PendingKey<'_> {
+    fn commit(&mut self) {
+        self.pending = false;
+    }
+
+    fn rollback(&mut self) -> Pin<Box<dyn Future<Output = XSecProtectorResult<()>> + Send + '_>> {
+        Box::pin(ready(self.clear()))
+    }
+}
+
+impl Drop for PendingKey<'_> {
+    fn drop(&mut self) {
+        let _ = self.clear();
+    }
+}
+
 impl XSecProtector for XSecSystemProtector {
     fn kind(&self) -> &'static str {
         KIND
@@ -73,6 +114,13 @@ impl XSecProtector for XSecSystemProtector {
         &'a self,
         key: &'a SecretBox<[u8; KEY_SIZE]>,
     ) -> XSecProtectorResult<Vec<u8>> {
+        Ok(self.prepare_enrollment(key).await?.into_committed_payload())
+    }
+
+    async fn prepare_enrollment<'a>(
+        &'a self,
+        key: &'a SecretBox<[u8; KEY_SIZE]>,
+    ) -> XSecProtectorResult<XSecEnrollment<'a>> {
         let mut key_id = [0; KEY_ID_SIZE];
         getrandom::fill(&mut key_id).map_err(|_| XSecProtectorError::Internal)?;
         let mut bytes = *key.expose_secret();
@@ -92,7 +140,14 @@ impl XSecProtector for XSecSystemProtector {
         payload.extend_from_slice(&PAYLOAD_VERSION.to_be_bytes());
         payload.extend_from_slice(&self.identity);
         payload.extend_from_slice(&key_id);
-        Ok(payload)
+        Ok(XSecEnrollment::with_resource(
+            payload,
+            PendingKey {
+                protector: self,
+                key_id,
+                pending: true,
+            },
+        ))
     }
 
     async fn unwrap_key<'a>(

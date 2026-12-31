@@ -4,7 +4,12 @@ use tokio::sync::oneshot;
 
 use crate::{XSecProtectorError, XSecProtectorResult};
 
-type EnrollmentResult = XSecProtectorResult<(Vec<u8>, oneshot::Sender<()>)>;
+pub(super) enum Decision {
+    Commit,
+    Rollback(oneshot::Sender<XSecProtectorResult<()>>),
+}
+
+type EnrollmentResult = XSecProtectorResult<(Vec<u8>, oneshot::Sender<Decision>)>;
 
 pub(super) async fn finish(
     wrap: impl Future<Output = XSecProtectorResult<Vec<u8>>>,
@@ -13,10 +18,19 @@ pub(super) async fn finish(
 ) {
     match wrap.await {
         Ok(payload) => {
-            let (accepted, acceptance) = oneshot::channel();
-            if reply.send(Ok((payload, accepted))).is_err() || acceptance.await.is_err() {
-                // Cancellation can also occur after sending and before acceptance.
+            let (decision, outcome) = oneshot::channel();
+            if reply.send(Ok((payload, decision))).is_err() {
                 let _ = rollback.await;
+                return;
+            }
+            match outcome.await {
+                Ok(Decision::Commit) => {}
+                Ok(Decision::Rollback(result)) => {
+                    let _ = result.send(rollback.await);
+                }
+                Err(_) => {
+                    let _ = rollback.await;
+                }
             }
         }
         Err(enrollment) => {

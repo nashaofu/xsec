@@ -1,6 +1,8 @@
 mod crypto;
 
-use std::{ffi::c_void, ptr, sync::Mutex};
+use std::{ffi::c_void, future::Future, pin::Pin, ptr, sync::Mutex};
+
+use crate::protector::{XSecEnrollment, XSecEnrollmentResource};
 
 use core_foundation::{
     base::{CFTypeRef, TCFType, ToVoid},
@@ -100,6 +102,21 @@ impl PendingKey {
     }
 }
 
+impl XSecEnrollmentResource for PendingKey {
+    fn commit(&mut self) {
+        self.0 = None;
+    }
+
+    fn rollback(&mut self) -> Pin<Box<dyn Future<Output = XSecProtectorResult<()>> + Send + '_>> {
+        let mut pending = PendingKey(self.0.take());
+        Box::pin(async move {
+            spawn_blocking(move || pending.rollback())
+                .await
+                .map_err(|_| XSecProtectorError::Internal)?
+        })
+    }
+}
+
 impl Drop for PendingKey {
     fn drop(&mut self) {
         // A dropped future has no receiver for cleanup errors.
@@ -172,11 +189,18 @@ impl XSecProtector for XSecSystemProtector {
         &'a self,
         key: &'a SecretBox<[u8; KEY_SIZE]>,
     ) -> XSecProtectorResult<Vec<u8>> {
+        Ok(self.prepare_enrollment(key).await?.into_committed_payload())
+    }
+
+    async fn prepare_enrollment<'a>(
+        &'a self,
+        key: &'a SecretBox<[u8; KEY_SIZE]>,
+    ) -> XSecProtectorResult<XSecEnrollment<'a>> {
         let identity = self.identity;
         let key_name = self.key_name.clone();
         let key = SecretBox::new(Box::new(*key.expose_secret()));
 
-        let (payload, mut pending) = spawn_blocking(move || {
+        let (payload, pending) = spawn_blocking(move || {
             let guard = KEY_CHANGES
                 .lock()
                 .map_err(|_| XSecProtectorError::Internal)?;
@@ -228,8 +252,7 @@ impl XSecProtector for XSecSystemProtector {
         })
         .await
         .map_err(|_| XSecProtectorError::Internal)??;
-        pending.0 = None;
-        Ok(payload)
+        Ok(XSecEnrollment::with_resource(payload, pending))
     }
 
     async fn unwrap_key<'a>(

@@ -35,6 +35,9 @@ impl XSecFileStorage {
     }
 
     async fn lock(&self) -> XSecStorageResult<()> {
+        if self.lock.try_lock().is_ok_and(|held| held.is_some()) {
+            return Ok(());
+        }
         let path = lock_path(&self.path);
         let lock = Arc::clone(&self.lock);
         tokio::task::spawn_blocking(move || {
@@ -42,11 +45,7 @@ impl XSecFileStorage {
             if held.is_some() {
                 return Ok(());
             }
-            let parent = path
-                .parent()
-                .filter(|value| !value.as_os_str().is_empty())
-                .unwrap_or(Path::new("."));
-            std::fs::create_dir_all(parent).map_err(map_io_error)?;
+            std::fs::create_dir_all(parent_directory(&path)).map_err(map_io_error)?;
             let file = open_lock_file(&path)?;
             match file.try_lock() {
                 Ok(()) => {}
@@ -79,6 +78,10 @@ impl XSecStorage for XSecFileStorage {
         Ok(Some(bytes))
     }
 
+    fn mutations_cancel_safely(&self) -> bool {
+        true
+    }
+
     async fn save<'a>(&'a self, data: &'a [u8]) -> XSecStorageResult<()> {
         self.lock().await?;
         if data.len() > MAX_METADATA_LENGTH {
@@ -86,36 +89,42 @@ impl XSecStorage for XSecFileStorage {
         }
         let path = self.path.clone();
         let data = data.to_vec();
-        tokio::task::spawn_blocking(move || {
-            let parent = path
-                .parent()
-                .filter(|value| !value.as_os_str().is_empty())
-                .unwrap_or(Path::new("."));
-            std::fs::create_dir_all(parent).map_err(map_io_error)?;
-            let mut temporary = NamedTempFile::new_in(parent).map_err(map_io_error)?;
-            temporary.write_all(&data).map_err(map_io_error)?;
-            temporary.as_file().sync_all().map_err(map_io_error)?;
-            temporary
-                .persist(&path)
-                .map_err(|error| map_io_error(error.error))?;
-            #[cfg(unix)]
-            std::fs::File::open(parent)
-                .and_then(|directory| directory.sync_all())
-                .map_err(map_io_error)?;
-            Ok(())
+        let temporary = tokio::task::spawn_blocking(move || {
+            let mut temporary = NamedTempFile::new_in(parent_directory(&path))?;
+            temporary.write_all(&data)?;
+            temporary.as_file().sync_all()?;
+            Ok::<_, Error>(temporary)
         })
         .await
         .map_err(|_| XSecStorageError::Internal)?
+        .map_err(map_io_error)?;
+
+        // The worker can only prepare a temporary file. Publish and report the
+        // result in the same poll while this storage still owns the file lock.
+        #[cfg(unix)]
+        let directory = File::open(parent_directory(&self.path)).map_err(map_io_error)?;
+        temporary
+            .persist(&self.path)
+            .map_err(|error| map_io_error(error.error))?;
+        #[cfg(unix)]
+        directory.sync_all().map_err(map_io_error)?;
+        Ok(())
     }
 
     async fn delete(&self) -> XSecStorageResult<()> {
         self.lock().await?;
-        match tokio::fs::remove_file(&self.path).await {
+        match std::fs::remove_file(&self.path) {
             Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
             Err(error) => Err(map_io_error(error)),
         }
     }
+}
+
+fn parent_directory(path: &Path) -> &Path {
+    path.parent()
+        .filter(|value| !value.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
 }
 
 fn lock_path(path: &Path) -> PathBuf {

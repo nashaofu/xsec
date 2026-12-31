@@ -454,3 +454,225 @@ async fn system_unlock_requires_a_valid_record() {
     assert!(matches!(x.destroy().await, Err(XSecError::Locked)));
     x.unlock(&P("password", 7)).await.unwrap();
 }
+
+#[derive(Clone, Default)]
+struct CommitFaultStorage {
+    metadata: Mem,
+    save_fault: Arc<AtomicUsize>,
+    cancel_safe: bool,
+}
+
+const FAIL_BEFORE_SAVE: usize = 1;
+const FAIL_AFTER_SAVE: usize = 2;
+const PAUSE_BEFORE_SAVE: usize = 3;
+const PAUSE_AFTER_SAVE: usize = 4;
+
+impl XSecStorage for CommitFaultStorage {
+    fn mutations_cancel_safely(&self) -> bool {
+        self.cancel_safe
+    }
+
+    async fn load(&self) -> XSecStorageResult<Option<Vec<u8>>> {
+        self.metadata.load().await
+    }
+
+    async fn save(&self, bytes: &[u8]) -> XSecStorageResult<()> {
+        let fault = self.save_fault.swap(0, Ordering::SeqCst);
+        match fault {
+            FAIL_BEFORE_SAVE => return Err(XSecStorageError::Unavailable),
+            PAUSE_BEFORE_SAVE => pending::<()>().await,
+            _ => {}
+        }
+        self.metadata.save(bytes).await?;
+        match fault {
+            FAIL_AFTER_SAVE => Err(XSecStorageError::Unavailable),
+            PAUSE_AFTER_SAVE => pending().await,
+            _ => Ok(()),
+        }
+    }
+
+    async fn delete(&self) -> XSecStorageResult<()> {
+        self.metadata.delete().await
+    }
+}
+
+#[tokio::test]
+async fn uncertain_removal_prevents_saving_the_old_protector_list() {
+    let storage = CommitFaultStorage::default();
+    let recovery = P("recovery", 1);
+    let removed = P("removed", 2);
+    let added = P("added", 3);
+    let mut xsec = XSec::new();
+    xsec.load(storage.clone()).await.unwrap();
+    xsec.create(&recovery).await.unwrap();
+    xsec.add_key_protector(&removed).await.unwrap();
+
+    storage.save_fault.store(FAIL_AFTER_SAVE, Ordering::SeqCst);
+    assert!(matches!(
+        xsec.remove_key_protector(&removed).await,
+        Err(XSecError::MetadataCommitUncertain(_))
+    ));
+    assert!(xsec.requires_reload());
+    assert!(matches!(
+        xsec.add_key_protector(&added).await,
+        Err(XSecError::ReloadRequired)
+    ));
+
+    let mut reloaded = XSec::new();
+    reloaded.load(xsec.into_storage().unwrap()).await.unwrap();
+    reloaded.unlock(&recovery).await.unwrap();
+    reloaded.add_key_protector(&added).await.unwrap();
+    reloaded.lock().unwrap();
+    assert!(matches!(
+        reloaded.unlock(&removed).await,
+        Err(XSecError::ProtectorNotFound)
+    ));
+}
+
+struct ProvisioningProtector(AtomicUsize);
+
+struct PendingResource<'a>(&'a AtomicUsize);
+
+impl xsec::protector::XSecEnrollmentResource for PendingResource<'_> {
+    fn commit(&mut self) {
+        self.0.store(2, Ordering::SeqCst);
+    }
+
+    fn rollback(&mut self) -> Pin<Box<dyn Future<Output = XSecProtectorResult<()>> + Send + '_>> {
+        Box::pin(async move {
+            self.0.store(0, Ordering::SeqCst);
+            Ok(())
+        })
+    }
+}
+
+impl Drop for PendingResource<'_> {
+    fn drop(&mut self) {
+        let _ = self
+            .0
+            .compare_exchange(1, 0, Ordering::SeqCst, Ordering::SeqCst);
+    }
+}
+
+impl XSecProtector for ProvisioningProtector {
+    fn kind(&self) -> &'static str {
+        "provisioned"
+    }
+
+    async fn wrap_key(&self, key: &SecretBox<[u8; 32]>) -> XSecProtectorResult<Vec<u8>> {
+        Ok(self.prepare_enrollment(key).await?.into_committed_payload())
+    }
+
+    async fn prepare_enrollment<'a>(
+        &'a self,
+        key: &'a SecretBox<[u8; 32]>,
+    ) -> XSecProtectorResult<xsec::protector::XSecEnrollment<'a>> {
+        self.0
+            .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
+            .map_err(|_| XSecProtectorError::AlreadyExists)?;
+        Ok(xsec::protector::XSecEnrollment::with_resource(
+            P(self.kind(), 3).wrap_key(key).await?,
+            PendingResource(&self.0),
+        ))
+    }
+
+    async fn unwrap_key(&self, payload: &[u8]) -> XSecProtectorResult<SecretBox<[u8; 32]>> {
+        if self.0.load(Ordering::SeqCst) == 0 {
+            return Err(XSecProtectorError::KeyNotFound);
+        }
+        P(self.kind(), 3).unwrap_key(payload).await
+    }
+}
+
+#[tokio::test]
+async fn failed_or_cancelled_enrollment_before_commit_rolls_back() {
+    let storage = CommitFaultStorage {
+        cancel_safe: true,
+        ..Default::default()
+    };
+    let protector = ProvisioningProtector(AtomicUsize::new(0));
+    let mut xsec = XSec::new();
+    xsec.load(storage.clone()).await.unwrap();
+
+    storage.save_fault.store(FAIL_BEFORE_SAVE, Ordering::SeqCst);
+    assert!(matches!(
+        xsec.create(&protector).await,
+        Err(XSecError::Storage(_))
+    ));
+    assert_eq!(protector.0.load(Ordering::SeqCst), 0);
+
+    storage
+        .save_fault
+        .store(PAUSE_BEFORE_SAVE, Ordering::SeqCst);
+    let mut create = Box::pin(xsec.create(&protector));
+    poll_pending_once(create.as_mut()).await;
+    assert_eq!(protector.0.load(Ordering::SeqCst), 1);
+    drop(create);
+    assert_eq!(protector.0.load(Ordering::SeqCst), 0);
+    assert!(!xsec.requires_reload());
+    assert!(storage.load().await.unwrap().is_none());
+    xsec.create(&protector).await.unwrap();
+    assert_eq!(protector.0.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn cancelled_enrollment_with_a_possible_commit_preserves_the_key() {
+    let storage = CommitFaultStorage::default();
+    let protector = ProvisioningProtector(AtomicUsize::new(0));
+    let mut xsec = XSec::new();
+    xsec.load(storage.clone()).await.unwrap();
+    storage.save_fault.store(PAUSE_AFTER_SAVE, Ordering::SeqCst);
+    let mut create = Box::pin(xsec.create(&protector));
+    poll_pending_once(create.as_mut()).await;
+    drop(create);
+
+    assert!(xsec.requires_reload());
+    assert!(matches!(
+        xsec.create(&protector).await,
+        Err(XSecError::ReloadRequired)
+    ));
+    let mut reloaded = XSec::new();
+    reloaded.load(xsec.into_storage().unwrap()).await.unwrap();
+    reloaded.unlock(&protector).await.unwrap();
+}
+
+#[cfg(feature = "file-storage")]
+#[test]
+fn cancelled_file_save_cannot_publish_after_the_storage_is_reopened() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("metadata");
+        let original = XSecFileStorage::new(&path);
+        original.save(b"original").await.unwrap();
+
+        let (started, wait_started) = tokio::sync::oneshot::channel();
+        let (resume, wait_resume) = std::sync::mpsc::channel();
+        let blocker = tokio::task::spawn_blocking(move || {
+            started.send(()).unwrap();
+            wait_resume.recv().unwrap();
+        });
+        wait_started.await.unwrap();
+
+        let mut save = Box::pin(original.save(b"cancelled"));
+        poll_pending_once(save.as_mut()).await;
+        drop(save);
+        drop(original);
+        resume.send(()).unwrap();
+        blocker.await.unwrap();
+
+        let reopened = XSecFileStorage::new(&path);
+        assert_eq!(
+            reopened.load().await.unwrap().as_deref(),
+            Some(&b"original"[..])
+        );
+        reopened.save(b"replacement").await.unwrap();
+        assert_eq!(
+            reopened.load().await.unwrap().as_deref(),
+            Some(&b"replacement"[..])
+        );
+    });
+}

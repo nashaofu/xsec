@@ -30,35 +30,41 @@ pub enum XSecStatus {
 
 pub struct XSec<S> {
     state: State<S>,
+    reload_required: bool,
 }
 
 impl<S: XSecStorage> XSec<S> {
     pub fn new() -> Self {
         Self {
             state: State::Empty,
+            reload_required: false,
         }
     }
+
     pub async fn load(&mut self, storage: S) -> XSecResult<()> {
         if !matches!(self.state, State::Empty) {
             return Err(XSecError::AlreadyLoaded);
         }
-        match storage.load().await? {
-            Some(b) => self.state = State::Locked(storage, Metadata::parse(&b)?),
-            None => self.state = State::Uninitialized(storage),
+        self.state = match storage.load().await? {
+            Some(bytes) => State::Locked(storage, Metadata::parse(&bytes)?),
+            None => State::Uninitialized(storage),
         };
         Ok(())
     }
-    pub async fn create<P: XSecProtector>(&mut self, p: &P) -> XSecResult<()> {
+
+    pub async fn create<P: XSecProtector>(&mut self, protector: &P) -> XSecResult<()> {
+        self.require_current_metadata()?;
         let (metadata, key) = {
             let storage = match &self.state {
                 State::Uninitialized(storage) => storage,
                 State::Empty => return Err(XSecError::StorageNotLoaded),
                 _ => return Err(XSecError::AlreadyExists),
             };
-            let mut raw = Zeroizing::new([0; 32]);
-            fill(raw.as_mut()).map_err(|_| XSecError::Crypto)?;
-            let key = SecretBox::new(Box::new(*raw));
-            let metadata = Self::enroll(storage, None, &key, p).await?;
+            let mut key_bytes = Zeroizing::new([0; 32]);
+            fill(key_bytes.as_mut()).map_err(|_| XSecError::Crypto)?;
+            let key = SecretBox::new(Box::new(*key_bytes));
+            let metadata =
+                Self::enroll(storage, None, &key, protector, &mut self.reload_required).await?;
             (metadata, key)
         };
         let State::Uninitialized(storage) = std::mem::replace(&mut self.state, State::Empty) else {
@@ -67,19 +73,34 @@ impl<S: XSecStorage> XSec<S> {
         self.state = State::Unlocked(storage, metadata, key);
         Ok(())
     }
+
     pub fn is_loaded(&self) -> bool {
         !matches!(self.state, State::Empty)
     }
+
     pub fn is_initialized(&self) -> bool {
         matches!(self.state, State::Locked(..) | State::Unlocked(..))
     }
+
     pub fn is_locked(&self) -> bool {
-        !matches!(self.state, State::Unlocked(..))
+        self.reload_required || !matches!(self.state, State::Unlocked(..))
     }
+
     pub fn is_destroyed(&self) -> bool {
         matches!(self.state, State::Destroyed(..))
     }
+
+    /// Whether the last metadata mutation could have committed without updating
+    /// this instance. Recover by loading the storage into a new XSec instance.
+    pub fn requires_reload(&self) -> bool {
+        self.reload_required
+    }
+
+    /// An instance that requires a reload reports Locked until it is replaced.
     pub fn status(&self) -> XSecStatus {
+        if self.reload_required {
+            return XSecStatus::Locked;
+        }
         match self.state {
             State::Empty => XSecStatus::Empty,
             State::Uninitialized(_) => XSecStatus::Uninitialized,
@@ -88,7 +109,9 @@ impl<S: XSecStorage> XSec<S> {
             State::Destroyed(..) => XSecStatus::Destroyed,
         }
     }
-    pub async fn unlock<P: XSecProtector>(&mut self, p: &P) -> XSecResult<()> {
+
+    pub async fn unlock<P: XSecProtector>(&mut self, protector: &P) -> XSecResult<()> {
+        self.require_current_metadata()?;
         let key = {
             let metadata = match &self.state {
                 State::Locked(_, metadata) => metadata,
@@ -100,9 +123,9 @@ impl<S: XSecStorage> XSec<S> {
             let record = metadata
                 .protectors
                 .iter()
-                .find(|record| record.kind == p.kind())
+                .find(|record| record.kind == protector.kind())
                 .ok_or(XSecError::ProtectorNotFound)?;
-            let key = p.unwrap_key(&record.payload).await?;
+            let key = protector.unwrap_key(&record.payload).await?;
             metadata.verify(&key)?;
             key
         };
@@ -116,72 +139,99 @@ impl<S: XSecStorage> XSec<S> {
 
     pub fn lock(&mut self) -> XSecResult<()> {
         match std::mem::replace(&mut self.state, State::Empty) {
-            State::Unlocked(s, m, _) => {
-                self.state = State::Locked(s, m);
+            State::Unlocked(storage, metadata, _) => {
+                self.state = State::Locked(storage, metadata);
                 Ok(())
             }
-            State::Empty => {
-                self.state = State::Empty;
-                Err(XSecError::StorageNotLoaded)
-            }
-            x => {
-                self.state = x;
+            State::Empty => Err(XSecError::StorageNotLoaded),
+            state => {
+                self.state = state;
                 Ok(())
             }
         }
     }
-    pub fn encrypt(&self, p: &[u8]) -> XSecResult<Vec<u8>> {
-        self.encrypt_with_aad(p, &[])
+
+    pub fn encrypt(&self, plaintext: &[u8]) -> XSecResult<Vec<u8>> {
+        self.encrypt_with_aad(plaintext, &[])
     }
-    pub fn decrypt(&self, c: &[u8]) -> XSecResult<Zeroizing<Vec<u8>>> {
-        self.decrypt_with_aad(c, &[])
+
+    pub fn decrypt(&self, ciphertext: &[u8]) -> XSecResult<Zeroizing<Vec<u8>>> {
+        self.decrypt_with_aad(ciphertext, &[])
     }
-    pub fn encrypt_with_aad(&self, p: &[u8], a: &[u8]) -> XSecResult<Vec<u8>> {
-        let k = self.key()?;
-        let h = CiphertextHeader::new()?;
-        let aa = h.combined_aad(a)?;
-        let c = Aes256Gcm::new_from_slice(k.expose_secret()).map_err(|_| XSecError::Crypto)?;
-        let n = Nonce::try_from(h.nonce().as_slice()).map_err(|_| XSecError::Crypto)?;
-        Ok(Ciphertext::new(
-            h,
-            c.encrypt(&n, Payload { msg: p, aad: &aa })
-                .map_err(|_| XSecError::Crypto)?,
-        )?
-        .encode())
+
+    pub fn encrypt_with_aad(&self, plaintext: &[u8], aad: &[u8]) -> XSecResult<Vec<u8>> {
+        let data_key = self.data_key()?;
+        let header = CiphertextHeader::new()?;
+        let combined_aad = header.combined_aad(aad)?;
+        let cipher =
+            Aes256Gcm::new_from_slice(data_key.expose_secret()).map_err(|_| XSecError::Crypto)?;
+        let nonce = Nonce::try_from(header.nonce().as_slice()).map_err(|_| XSecError::Crypto)?;
+        let encrypted_payload = cipher
+            .encrypt(
+                &nonce,
+                Payload {
+                    msg: plaintext,
+                    aad: &combined_aad,
+                },
+            )
+            .map_err(|_| XSecError::Crypto)?;
+
+        Ok(Ciphertext::new(header, encrypted_payload)?.encode())
     }
-    pub fn decrypt_with_aad(&self, b: &[u8], a: &[u8]) -> XSecResult<Zeroizing<Vec<u8>>> {
-        let k = self.key()?;
-        let x = Ciphertext::parse(b)?;
-        let aa = x.header().combined_aad(a)?;
-        let c = Aes256Gcm::new_from_slice(k.expose_secret()).map_err(|_| XSecError::Crypto)?;
-        let n = Nonce::try_from(x.header().nonce().as_slice())
-            .map_err(|_| XSecError::InvalidCiphertext)?;
-        c.decrypt(
-            &n,
-            Payload {
-                msg: x.encrypted_payload(),
-                aad: &aa,
-            },
-        )
-        .map(Zeroizing::new)
-        .map_err(|_| XSecError::InvalidCiphertext)
+
+    pub fn decrypt_with_aad(
+        &self,
+        ciphertext: &[u8],
+        aad: &[u8],
+    ) -> XSecResult<Zeroizing<Vec<u8>>> {
+        let data_key = self.data_key()?;
+        let ciphertext = Ciphertext::parse(ciphertext)?;
+        let header = ciphertext.header();
+        let combined_aad = header.combined_aad(aad)?;
+        let cipher =
+            Aes256Gcm::new_from_slice(data_key.expose_secret()).map_err(|_| XSecError::Crypto)?;
+        let nonce =
+            Nonce::try_from(header.nonce().as_slice()).map_err(|_| XSecError::InvalidCiphertext)?;
+        cipher
+            .decrypt(
+                &nonce,
+                Payload {
+                    msg: ciphertext.encrypted_payload(),
+                    aad: &combined_aad,
+                },
+            )
+            .map(Zeroizing::new)
+            .map_err(|_| XSecError::InvalidCiphertext)
     }
+
     pub fn key_protector_kinds(&self) -> impl Iterator<Item = &str> {
+        if self.reload_required {
+            return Vec::new().into_iter();
+        }
         match &self.state {
-            State::Locked(_, m) | State::Unlocked(_, m, _) => m
+            State::Locked(_, metadata) | State::Unlocked(_, metadata, _) => metadata
                 .protectors
                 .iter()
-                .map(|r| r.kind.as_str())
+                .map(|record| record.kind.as_str())
                 .collect::<Vec<_>>()
                 .into_iter(),
             _ => Vec::new().into_iter(),
         }
     }
-    pub async fn add_key_protector<P: XSecProtector>(&mut self, p: &P) -> XSecResult<()> {
+
+    pub async fn add_key_protector<P: XSecProtector>(&mut self, protector: &P) -> XSecResult<()> {
+        self.require_current_metadata()?;
         let State::Unlocked(storage, metadata, key) = &mut self.state else {
             return Err(XSecError::Locked);
         };
-        *metadata = Self::enroll(storage, Some(metadata), key, p).await?;
+        *metadata = Self::enroll(
+            storage,
+            Some(metadata),
+            key,
+            protector,
+            &mut self.reload_required,
+        )
+        .await?;
         Ok(())
     }
 
@@ -190,46 +240,70 @@ impl<S: XSecStorage> XSec<S> {
         previous: Option<&Metadata>,
         key: &SecretBox<[u8; 32]>,
         protector: &P,
+        reload_required: &mut bool,
     ) -> XSecResult<Metadata> {
         let kind = protector.kind();
         let mut next = previous.cloned().unwrap_or_default();
         let index = next.index_for_new_protector(kind)?;
-        let payload = protector.wrap_key(key).await?;
+        let mut enrollment = protector.prepare_enrollment(key).await?;
         next.protectors.insert(
             index,
             ProtectorRecord {
                 kind: kind.into(),
-                payload,
+                payload: enrollment.take_payload(),
             },
         );
 
         let error = match next.encode(key) {
             Err(error) => error,
             Ok(bytes) => {
-                let Err(error) = storage.save(&bytes).await else {
-                    return Ok(next);
-                };
-                // A directory sync can fail after rename. Report uncertainty
-                // unless the exact pre-save state is still present.
-                let original_state_present = match (storage.load().await, previous) {
-                    (Ok(None), None) => true,
-                    (Ok(Some(bytes)), Some(metadata)) => metadata.matches_encoded(&bytes),
-                    _ => false,
-                };
-                if !original_state_present {
-                    return Err(XSecError::EnrollmentCommitUncertain(error));
+                let cancel_safe = storage.mutations_cancel_safely();
+                *reload_required = !cancel_safe;
+                enrollment.preserve_on_drop(!cancel_safe);
+                match storage.save(&bytes).await {
+                    Ok(()) => {
+                        *reload_required = false;
+                        enrollment.preserve_on_drop(true);
+                        return Ok(next);
+                    }
+                    Err(error) => {
+                        // The save may have taken effect. Preserve the key until
+                        // readback confirms the previous metadata is still current.
+                        *reload_required = true;
+                        enrollment.preserve_on_drop(true);
+                        if !Self::previous_metadata_present(storage, previous).await {
+                            return Err(XSecError::EnrollmentCommitUncertain(error));
+                        }
+                        *reload_required = false;
+                        error.into()
+                    }
                 }
-                error.into()
             }
         };
-        Err(error)
+
+        match enrollment.rollback().await {
+            Ok(()) => Err(error),
+            Err(rollback) => Err(XSecError::EnrollmentRollbackFailed {
+                enrollment: Box::new(error),
+                rollback,
+            }),
+        }
+    }
+
+    async fn previous_metadata_present(storage: &S, previous: Option<&Metadata>) -> bool {
+        match (storage.load().await, previous) {
+            (Ok(None), None) => true,
+            (Ok(Some(bytes)), Some(metadata)) => metadata.matches_encoded(&bytes),
+            _ => false,
+        }
     }
 
     pub async fn replace_key_protector<P: XSecProtector>(
         &mut self,
         kind: &str,
-        p: &P,
+        protector: &P,
     ) -> XSecResult<()> {
+        self.require_current_metadata()?;
         let metadata = match &self.state {
             State::Unlocked(_, metadata, _) => metadata,
             _ => return Err(XSecError::Locked),
@@ -237,9 +311,10 @@ impl<S: XSecStorage> XSec<S> {
         if !metadata.protectors.iter().any(|record| record.kind == kind) {
             return Err(XSecError::ProtectorNotFound);
         }
-        validate_kind(p.kind())?;
+        validate_kind(protector.kind())?;
         Err(XSecError::ProtectorChangeRequiresKeyRotation)
     }
+
     /// Verify the record with the supplied protector and commit its removal. Only after
     /// success should the caller clean up the corresponding external resource.
     /// Named system deletion does not target legacy random IDs.
@@ -247,6 +322,7 @@ impl<S: XSecStorage> XSec<S> {
         &mut self,
         protector: &P,
     ) -> XSecResult<()> {
+        self.require_current_metadata()?;
         let State::Unlocked(storage, metadata, key) = &mut self.state else {
             return Err(XSecError::Locked);
         };
@@ -263,7 +339,16 @@ impl<S: XSecStorage> XSec<S> {
         let mut next = metadata.clone();
         next.protectors.remove(index);
         let bytes = next.encode(key)?;
-        storage.save(&bytes).await?;
+        self.reload_required = !storage.mutations_cancel_safely();
+        if let Err(error) = storage.save(&bytes).await {
+            self.reload_required = true;
+            if !Self::previous_metadata_present(storage, Some(metadata)).await {
+                return Err(XSecError::MetadataCommitUncertain(error));
+            }
+            self.reload_required = false;
+            return Err(error.into());
+        }
+        self.reload_required = false;
         *metadata = next;
         Ok(())
     }
@@ -271,13 +356,24 @@ impl<S: XSecStorage> XSec<S> {
     /// Delete stored metadata and release the DEK. The caller separately
     /// deletes any external keys according to the platform naming rules.
     pub async fn destroy(&mut self) -> XSecResult<()> {
-        let storage = match &self.state {
+        self.require_current_metadata()?;
+        let (storage, previous) = match &self.state {
             State::Empty => return Err(XSecError::StorageNotLoaded),
             State::Destroyed(..) => return Ok(()),
             State::Locked(..) => return Err(XSecError::Locked),
-            State::Uninitialized(storage) | State::Unlocked(storage, ..) => storage,
+            State::Uninitialized(storage) => (storage, None),
+            State::Unlocked(storage, metadata, _) => (storage, Some(metadata)),
         };
-        storage.delete().await?;
+        self.reload_required = !storage.mutations_cancel_safely();
+        if let Err(error) = storage.delete().await {
+            self.reload_required = true;
+            if !Self::previous_metadata_present(storage, previous).await {
+                return Err(XSecError::MetadataCommitUncertain(error));
+            }
+            self.reload_required = false;
+            return Err(error.into());
+        }
+        self.reload_required = false;
         self.state = match std::mem::replace(&mut self.state, State::Empty) {
             State::Uninitialized(storage) | State::Unlocked(storage, ..) => {
                 State::Destroyed(storage)
@@ -290,15 +386,24 @@ impl<S: XSecStorage> XSec<S> {
     pub fn into_storage(self) -> Option<S> {
         match self.state {
             State::Empty => None,
-            State::Uninitialized(s)
-            | State::Locked(s, _)
-            | State::Unlocked(s, _, _)
-            | State::Destroyed(s) => Some(s),
+            State::Uninitialized(storage)
+            | State::Locked(storage, _)
+            | State::Unlocked(storage, _, _)
+            | State::Destroyed(storage) => Some(storage),
         }
     }
-    fn key(&self) -> XSecResult<&SecretBox<[u8; 32]>> {
+
+    fn require_current_metadata(&self) -> XSecResult<()> {
+        if self.reload_required {
+            return Err(XSecError::ReloadRequired);
+        }
+        Ok(())
+    }
+
+    fn data_key(&self) -> XSecResult<&SecretBox<[u8; 32]>> {
+        self.require_current_metadata()?;
         match &self.state {
-            State::Unlocked(_, _, k) => Ok(k),
+            State::Unlocked(_, _, data_key) => Ok(data_key),
             State::Empty => Err(XSecError::StorageNotLoaded),
             State::Uninitialized(_) => Err(XSecError::NotInitialized),
             State::Locked(..) => Err(XSecError::Locked),
@@ -306,6 +411,7 @@ impl<S: XSecStorage> XSec<S> {
         }
     }
 }
+
 impl<S: XSecStorage> Default for XSec<S> {
     fn default() -> Self {
         Self::new()

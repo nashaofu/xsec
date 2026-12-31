@@ -21,6 +21,10 @@ metadata.
 ## Features and platform notes
 
 The default feature set enables `file-storage` and `password-protector`.
+Disable default features to use the core with your own storage and protector
+implementations without a Tokio dependency. Each built-in feature
+(`file-storage`, `password-protector`, and `system-protector`) enables Tokio.
+
 `system-protector` is opt-in and controls only whether `XSecSystemProtector` is
 compiled and exported. It does not add system-specific methods to `XSec`.
 When enabled, it selects the backend for the target platform:
@@ -71,14 +75,19 @@ protector.delete().await?;
 Deletion affects all copies using that key. To retire the entire store, call
 `xsec.destroy().await?` before deleting its key. Never retry deletion after the
 name has been reused. Never clean up an existing key on a duplicate error.
-After a failed write, delete only if this operation created the key and the
-write did not commit. Reload storage on `EnrollmentCommitUncertain`.
-If enrollment reports `EnrollmentRollbackFailed`, the newly created key may still
-occupy that identity. The error includes the enrollment and cleanup failures.
-Windows enrollment requires Tokio. If the caller drops the wrapping future,
-the task waits for any in-flight Windows Hello operation and then attempts to
-delete the credential it created. Keep the runtime alive for cleanup and
-coordinate retries for the same identity while cleanup is pending.
+System enrollment keeps a new key provisional until metadata is saved.
+XSec rolls it back if it can confirm that the write did not commit. If the
+write may have committed, XSec preserves the key and requires a reload.
+`EnrollmentRollbackFailed` reports both the enrollment and cleanup failures.
+Windows enrollment requires Tokio. Keep the runtime alive for cancellation
+cleanup and coordinate retries for the same identity while cleanup is pending.
+
+If `requires_reload()` is true, take the storage with `into_storage()` and
+load it into a new instance before retrying or deleting a platform key.
+This applies to ambiguous commit errors and to cancelled mutations on custom
+storage that does not guarantee safe cancellation. Such backends must order
+readback after any pending mutations. Process termination can still leave a
+provisional platform key that must be reconciled with the persisted metadata.
 
 **Breaking change.** Only `XSecMP` v3 on macOS and `XSecSP` v4 on Windows
 are accepted. Earlier system records return `XSecProtectorError::Unsupported`.

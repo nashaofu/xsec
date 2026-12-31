@@ -39,6 +39,16 @@ pub enum XSecError {
     ProtectorChangeRequiresKeyRotation,
     #[error("enrollment may have been saved; reload storage before retrying")]
     EnrollmentCommitUncertain(#[source] XSecStorageError),
+    #[error("metadata may have changed; reload storage before continuing")]
+    ReloadRequired,
+    #[error("metadata mutation may have committed; reload storage before continuing")]
+    MetadataCommitUncertain(#[source] XSecStorageError),
+    #[error("enrollment failed ({enrollment}) and rollback failed ({rollback})")]
+    EnrollmentRollbackFailed {
+        enrollment: Box<XSecError>,
+        #[source]
+        rollback: XSecProtectorError,
+    },
     #[error(transparent)]
     Storage(#[from] XSecStorageError),
     #[error(transparent)]

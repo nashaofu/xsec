@@ -20,7 +20,11 @@ XSec 是一个跨平台数据加密库。它生成并管理数据加密密钥（
 
 ## Feature 和平台说明
 
-默认启用 `file-storage` 和 `password-protector`。`system-protector` 默认关闭，
+默认启用 `file-storage` 和 `password-protector`。关闭默认 feature 后，
+可使用自定义存储和保护器，核心库无需依赖 Tokio。三个内置 feature（`file-storage`、
+`password-protector` 和 `system-protector`）各自都会启用 Tokio。
+
+`system-protector` 默认关闭，
 启用后只控制是否编译并导出 `XSecSystemProtector`，不会给 `XSec` 增加专属方法。
 启用时，system protector 根据目标平台选择 backend：
 
@@ -68,12 +72,15 @@ protector.delete().await?;
 
 删除密钥会影响引用它的所有备份。销毁整个存储时，先调用 `xsec.destroy().await?` 再删除密钥。
 名称被重新使用后不能重试旧的删除请求。重复注册失败时不要删除已有密钥。
-写入失败时，仅在确认密钥由本次操作创建且写入未生效后清理。
-遇到 `EnrollmentCommitUncertain` 时先重新加载存储确认结果。
-注册返回 `EnrollmentRollbackFailed` 时，本次创建的密钥可能仍占用该 identity。
-错误包含注册和清理失败的原因。
-Windows 注册需要 Tokio。调用方丢弃包装 Future 后，后台任务会等待正在进行的 Windows Hello
-操作结束，再尝试删除本次创建的凭据。清理期间应保持运行时存活，并协调同一 identity 的重试。
+系统保护器创建的新密钥会暂时保留到 metadata 保存完成。确认写入未生效时，XSec 会回滚本次创建的密钥。
+如果写入可能已生效，XSec 会保留密钥并要求重新加载。若返回 `EnrollmentRollbackFailed`，
+错误会包含注册和清理失败的原因。Windows 注册需要 Tokio。取消后应保持运行时存活，
+并在后台清理完成前协调同一 identity 的重试。
+
+如果 `requires_reload()` 返回 true，请用 `into_storage()` 取回存储并加载到新实例，
+确认结果后再重试或删除平台密钥。提交结果不确定，或者取消了不保证安全取消的自定义存储操作时，
+都可能需要重新加载。此类后端必须在未完成的写操作结束后再读取结果。
+进程异常退出仍可能残留临时注册的系统密钥，需要对照已持久化的 metadata 处理。
 
 **不兼容变更**。macOS 仅接受 `XSecMP` v3，Windows 仅接受 `XSecSP` v4。
 旧系统记录返回 `XSecProtectorError::Unsupported`，已有平台密钥不会自动迁移或删除。

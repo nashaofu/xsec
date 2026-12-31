@@ -57,7 +57,7 @@ async fn acceptance_preserves_the_credential() {
     let (reply, result) = oneshot::channel::<EnrollmentResult>();
     let accept = async {
         let (_, accepted) = result.await.unwrap().unwrap();
-        accepted.send(()).unwrap();
+        assert!(accepted.send(Decision::Commit).is_ok());
     };
 
     tokio::join!(
@@ -83,4 +83,23 @@ async fn rollback_failure_preserves_both_errors() {
             if matches!(*enrollment, XSecProtectorError::AuthenticationCancelled)
                 && matches!(*rollback, XSecProtectorError::AccessDenied)
     ));
+}
+
+#[tokio::test]
+async fn explicit_rollback_reports_cleanup_result() {
+    let (reply, result) = oneshot::channel::<EnrollmentResult>();
+    let rollback = async {
+        let (_, decision) = result.await.unwrap().unwrap();
+        let (reply, result) = oneshot::channel();
+        assert!(decision.send(Decision::Rollback(reply)).is_ok());
+        assert!(matches!(
+            result.await.unwrap(),
+            Err(XSecProtectorError::AccessDenied)
+        ));
+    };
+
+    tokio::join!(
+        finish(ready(Ok(vec![1])), reply, ready(Err(XSecProtectorError::AccessDenied))),
+        rollback,
+    );
 }

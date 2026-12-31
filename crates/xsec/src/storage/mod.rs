@@ -22,6 +22,14 @@ pub enum XSecStorageError {
 pub type XSecStorageResult<T> = Result<T, XSecStorageError>;
 
 pub trait XSecStorage: Send + Sync {
+    /// Whether dropping a pending save or delete guarantees that mutation
+    /// never took effect and cannot take effect later.
+    fn mutations_cancel_safely(&self) -> bool {
+        false
+    }
+
+    /// Read the current metadata. A backend with detached mutations must
+    /// synchronize this read with any outstanding mutations on this storage.
     fn load(&self) -> impl Future<Output = XSecStorageResult<Option<Vec<u8>>>> + Send + '_;
     fn save<'a>(
         &'a self,

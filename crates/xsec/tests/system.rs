@@ -3,6 +3,7 @@
     any(target_os = "linux", target_os = "macos", target_os = "windows")
 ))]
 
+use xsec::protector;
 #[cfg(target_os = "macos")]
 use xsec::{XSec, XSecError, XSecStorage, XSecStorageError, XSecStorageResult};
 use xsec::{XSecProtector, XSecProtectorError, XSecProtectorResult};

@@ -1,6 +1,10 @@
 mod crypto;
 mod enrollment;
 
+use std::{future::Future, pin::Pin};
+
+use crate::protector::{XSecEnrollment, XSecEnrollmentResource};
+
 use self::crypto::{Challenge, Identity, SystemEnvelope, WindowsHelloPrf};
 use super::{KIND, hash_identity, key_name};
 use crate::{XSecProtector, XSecProtectorError, XSecProtectorResult};
@@ -128,12 +132,42 @@ impl XSecSystemProtector {
     }
 }
 
+struct PendingCredential(Option<oneshot::Sender<enrollment::Decision>>);
+
+impl XSecEnrollmentResource for PendingCredential {
+    fn commit(&mut self) {
+        if let Some(decision) = self.0.take() {
+            let _ = decision.send(enrollment::Decision::Commit);
+        }
+    }
+
+    fn rollback(&mut self) -> Pin<Box<dyn Future<Output = XSecProtectorResult<()>> + Send + '_>> {
+        Box::pin(async move {
+            let Some(decision) = self.0.take() else {
+                return Ok(());
+            };
+            let (reply, result) = oneshot::channel();
+            decision
+                .send(enrollment::Decision::Rollback(reply))
+                .map_err(|_| XSecProtectorError::Internal)?;
+            result.await.map_err(|_| XSecProtectorError::Internal)?
+        })
+    }
+}
+
 impl XSecProtector for XSecSystemProtector {
     fn kind(&self) -> &'static str {
         KIND
     }
 
     async fn wrap_key<'a>(&'a self, key: &'a SecretBox<[u8; 32]>) -> XSecProtectorResult<Vec<u8>> {
+        Ok(self.prepare_enrollment(key).await?.into_committed_payload())
+    }
+
+    async fn prepare_enrollment<'a>(
+        &'a self,
+        key: &'a SecretBox<[u8; 32]>,
+    ) -> XSecProtectorResult<XSecEnrollment<'a>> {
         let runtime = Handle::try_current().map_err(|_| XSecProtectorError::Unavailable)?;
         let challenge = Challenge::random()?;
         let key = SecretBox::new(Box::new(*key.expose_secret()));
@@ -142,8 +176,7 @@ impl XSecProtector for XSecSystemProtector {
             key_name: self.key_name.clone(),
         };
         let (reply, result) = oneshot::channel();
-        // Keep ownership of any newly created credential until the caller
-        // accepts the payload, even if the caller drops its future.
+        // Keep ownership of the credential until the enrollment is committed.
         runtime.spawn(async move {
             if reply.is_closed() {
                 return;
@@ -167,11 +200,11 @@ impl XSecProtector for XSecSystemProtector {
             };
             enrollment::finish(wrap, reply, protector.delete()).await;
         });
-        let (payload, accepted) = result.await.map_err(|_| XSecProtectorError::Internal)??;
-        accepted
-            .send(())
-            .map_err(|_| XSecProtectorError::Internal)?;
-        Ok(payload)
+        let (payload, decision) = result.await.map_err(|_| XSecProtectorError::Internal)??;
+        Ok(XSecEnrollment::with_resource(
+            payload,
+            PendingCredential(Some(decision)),
+        ))
     }
 
     async fn unwrap_key<'a>(
